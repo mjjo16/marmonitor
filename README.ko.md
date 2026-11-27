@@ -260,6 +260,10 @@ marmonitor activity --json           # JSON 출력
 숫자 CPU·메모리 필드를 측정값으로 사용하지 않아야 합니다. CPU 측정 실패만으로
 세션이 멈췄다고 판정하지 않습니다.
 
+배치 자원 조회가 거부되면 PID별로 재측정합니다. 유효한 측정값이 없는 PID는
+대화 연결 전에 signal 0으로 확인해 `ESRCH`이면 제외하고, `EPERM`이면 생존한
+실행으로 유지합니다.
+
 ## tmux 플러그인
 
 [marmonitor-tmux](https://github.com/mjjo16/marmonitor-tmux) 플러그인이 tmux 설정을 자동으로 처리합니다:

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import Module, { createRequire, syncBuiltinESMExports } from "node:module";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { promisify } from "node:util";
 import { getDefaults } from "../dist/config/index.js";
 
@@ -12,13 +12,21 @@ let pids = [900001];
 let usage = {};
 let batchFailure = false;
 let measuredPids = [];
+let usageCalls = [];
+let livenessChecks = [];
+let livenessErrors = new Map();
 const usageModule = new Module(usagePath);
 usageModule.filename = usagePath;
 usageModule.loaded = true;
 usageModule.exports = async (requestedPids) => {
-  measuredPids = requestedPids;
-  if (batchFailure) throw new Error("fixture measurement failure");
-  return usage;
+  usageCalls.push(Array.isArray(requestedPids) ? [...requestedPids] : requestedPids);
+  if (Array.isArray(requestedPids)) {
+    measuredPids = requestedPids;
+    if (batchFailure) throw new Error("fixture batch measurement failure");
+    return usage;
+  }
+  if (!usage[requestedPids]) throw new Error("fixture individual measurement failure");
+  return usage[requestedPids];
 };
 require.cache[usagePath] = usageModule;
 
@@ -71,11 +79,26 @@ config.display.showDead = false;
 const scan = () => scanAgents(config, { enrichmentMode: "light" });
 const measured = { cpu: 0, memory: 50 * 1024 * 1024 };
 
+beforeEach(() => {
+  mock.method(process, "kill", (pid, signal) => {
+    assert.equal(signal, 0, "liveness probes must never send a termination signal");
+    assert.ok(pids.includes(pid), "only fixture census PIDs may be probed");
+    livenessChecks.push(pid);
+    const code = livenessErrors.get(pid);
+    if (code) throw Object.assign(new Error("fixture liveness result"), { code });
+    return true;
+  });
+});
+
 afterEach(() => {
+  mock.restoreAll();
   pids = [900001];
   usage = {};
   batchFailure = false;
   measuredPids = [];
+  usageCalls = [];
+  livenessChecks = [];
+  livenessErrors = new Map();
   sessionEnrichmentCache.clear();
 });
 
@@ -100,6 +123,87 @@ describe("process census survives resource measurement failure", () => {
     assert.equal(agents.length, 2);
     assert.equal(agents.find((agent) => agent.pid === 900001).resourceUsageAvailable, true);
     assert.equal(agents.find((agent) => agent.pid === 900002).resourceUsageAvailable, false);
+    assert.deepEqual(livenessChecks, [900002]);
+    assert.deepEqual(usageCalls, [[900001, 900002]]);
+  });
+
+  it("excludes a PID that exited after census when the batch succeeds without its measurement", async () => {
+    pids = [900001, 900002];
+    usage = { 900001: measured };
+    livenessErrors.set(900002, "ESRCH");
+    const agents = await scan();
+    assert.deepEqual(
+      agents.map((agent) => agent.pid),
+      [900001],
+    );
+    assert.deepEqual(livenessChecks, [900002]);
+    assert.deepEqual(usageCalls, [[900001, 900002]]);
+  });
+
+  it("drops a genuinely exited child PID from a stale census", async () => {
+    const child = childProcess.spawnSync(process.execPath, ["-e", ""], { timeout: 5000 });
+    assert.equal(child.error, undefined);
+    assert.equal(child.status, 0);
+    assert.ok(child.pid > 0);
+    pids = [child.pid];
+    // The census and resource query remain fixtures, but liveness uses the real OS.
+    mock.restoreAll();
+    assert.deepEqual(await scan(), []);
+    assert.deepEqual(measuredPids, [child.pid]);
+  });
+
+  it("retains an unmeasured PID when signal zero reports EPERM", async () => {
+    livenessErrors.set(900001, "EPERM");
+    const [agent] = await scan();
+    assert.equal(agent.pid, 900001);
+    assert.equal(agent.resourceUsageAvailable, false);
+    assert.deepEqual(livenessChecks, [900001]);
+  });
+
+  it("retries each PID after batch rejection and still filters recovered tiny measurements", async () => {
+    pids = [900001, 900002];
+    batchFailure = true;
+    usage = { 900001: measured, 900002: { cpu: 0, memory: 1024 * 1024 } };
+    const agents = await scan();
+    assert.deepEqual(
+      agents.map((agent) => agent.pid),
+      [900001],
+    );
+    assert.equal(agents[0].resourceUsageAvailable, true);
+    assert.equal(agents[0].memoryMb, 50);
+    assert.deepEqual(usageCalls, [[900001, 900002], 900001, 900002]);
+    assert.deepEqual(livenessChecks, []);
+  });
+
+  it("keeps successful retries and live measurement failures while removing exited failures", async () => {
+    pids = [900001, 900002, 900003];
+    batchFailure = true;
+    usage = { 900001: measured };
+    livenessErrors.set(900002, "EPERM");
+    livenessErrors.set(900003, "ESRCH");
+    const agents = await scan();
+    assert.deepEqual(
+      agents.map((agent) => agent.pid),
+      [900001, 900002],
+    );
+    assert.equal(agents[0].resourceUsageAvailable, true);
+    assert.equal(agents[1].resourceUsageAvailable, false);
+    assert.deepEqual(usageCalls, [[900001, 900002, 900003], 900001, 900002, 900003]);
+    assert.deepEqual(livenessChecks, [900002, 900003]);
+  });
+
+  it("returns no sessions when every failed retry PID has exited", async () => {
+    batchFailure = true;
+    livenessErrors.set(900001, "ESRCH");
+    assert.deepEqual(await scan(), []);
+    assert.deepEqual(usageCalls, [[900001], 900001]);
+  });
+
+  it("does not request resource measurements for an empty process census", async () => {
+    pids = [];
+    assert.deepEqual(await scan(), []);
+    assert.deepEqual(usageCalls, []);
+    assert.deepEqual(livenessChecks, []);
   });
 
   it("still filters a measured tiny process", async () => {
