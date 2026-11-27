@@ -65,11 +65,21 @@ describe("selectTmuxPaneForAgent", () => {
     assert.equal(result?.match, "pid-tree");
   });
 
-  it("falls back to cwd match when pid tree has no match", () => {
+  it("allows cwd estimates only when explicitly requested", () => {
     const childMap = parseProcessTree("100 1\n200 100\n");
-    const result = selectTmuxPaneForAgent({ pid: 999, cwd: "/repo/b" }, panes, childMap);
+    const result = selectTmuxPaneForAgent(
+      { pid: 999, cwd: "/repo/b" },
+      panes,
+      childMap,
+      new Map(),
+      true,
+    );
     assert.equal(result?.pane.target, "mjjo:2.1");
     assert.equal(result?.match, "cwd");
+  });
+
+  it("rejects a unique same-cwd pane without process or tty ownership by default", () => {
+    assert.equal(selectTmuxPaneForAgent({ pid: 999, cwd: "/repo/b" }, panes, new Map()), undefined);
   });
 
   it("never selects the first of several same-cwd panes", () => {

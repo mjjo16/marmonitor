@@ -103,7 +103,7 @@ export function selectTmuxPaneForAgent(
   panes: TmuxPane[],
   childMap: Map<number, number[]>,
   ttys: ReadonlyMap<number, string> = new Map(),
-  allowCwdFallback = true,
+  allowCwdFallback = false,
 ): TmuxJumpTarget | undefined {
   // Linked windows can expose the same physical pane through multiple paths.
   const uniquePanes = [
@@ -255,11 +255,11 @@ export async function findActiveAgentPid(
 export async function resolveTmuxJumpTarget(
   agent: Pick<AgentSession, "pid" | "cwd">,
 ): Promise<TmuxJumpTarget | undefined> {
-  return (await resolveAgentTmuxTargets([agent], true)).get(agent.pid);
+  return (await resolveAgentTmuxTargets([agent])).get(agent.pid);
 }
 
-/** Resolve all labels in one batch. Display defaults to proven process/TTY
- * ownership; jump preserves only an unambiguous cwd fallback. */
+/** Resolve labels, jumps and stdout capture using process/TTY ownership.
+ * Cwd matching is available only to callers that explicitly request an estimate. */
 export async function resolveAgentTmuxTargets(
   agents: Array<Pick<AgentSession, "pid" | "cwd">>,
   allowCwdFallback = false,
