@@ -25,6 +25,7 @@ export interface WorkerProcess {
   pid: number;
   cpuPercent: number;
   memoryMb: number;
+  resourceUsageAvailable?: boolean;
   status: SessionStatus;
 }
 
@@ -36,6 +37,8 @@ export interface AgentSession {
   cwd: string;
   cpuPercent: number;
   memoryMb: number;
+  /** False when resource measurement failed. Numeric resource fields are compatibility placeholders. */
+  resourceUsageAvailable?: boolean;
   status: SessionStatus;
   startedAt?: number; // epoch seconds
   processStartedAt?: number; // epoch seconds — OS process start time

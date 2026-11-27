@@ -232,6 +232,7 @@ export interface AttentionItem {
   cwd: string;
   cpuPercent?: number;
   memoryMb?: number;
+  resourceUsageAvailable?: boolean;
   startedAt?: number;
   runtimeSource?: AgentSession["runtimeSource"];
   status: AgentSession["status"];
@@ -513,6 +514,7 @@ export function buildAttentionItems(
     cwd: agent.cwd,
     cpuPercent: agent.cpuPercent,
     memoryMb: agent.memoryMb,
+    resourceUsageAvailable: agent.resourceUsageAvailable,
     startedAt: agent.startedAt,
     runtimeSource: agent.runtimeSource,
     status: agent.status,

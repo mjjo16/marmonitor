@@ -282,11 +282,20 @@ export async function scanAgents(
   // 4. Build sessions with enrichment (concurrency limited)
   const sessionPromises = agentProcesses.map(({ proc, agentName }) => async () => {
     const usage = usageMap[proc.pid];
-    const cpuPercent = usage ? Math.round(usage.cpu * 10) / 10 : 0;
-    const memoryMb = usage ? Math.round((usage.memory / (1024 * 1024)) * 10) / 10 : 0;
+    const resourceUsageAvailable = Boolean(
+      usage &&
+        Number.isFinite(usage.cpu) &&
+        usage.cpu >= 0 &&
+        Number.isFinite(usage.memory) &&
+        usage.memory >= 0,
+    );
+    const cpuPercent = resourceUsageAvailable ? Math.round(usage.cpu * 10) / 10 : 0;
+    const memoryMb = resourceUsageAvailable
+      ? Math.round((usage.memory / (1024 * 1024)) * 10) / 10
+      : 0;
 
-    // Skip tiny processes (spawners/wrappers)
-    if (memoryMb < config.status.minMemoryMb) return null;
+    // A failed measurement is not evidence that an observed process is tiny or absent.
+    if (resourceUsageAvailable && memoryMb < config.status.minMemoryMb) return null;
 
     let cwd = "unknown";
     let sessionId: string | undefined;
@@ -522,7 +531,7 @@ export async function scanAgents(
     const statusBaseAt = lastActivityAt ?? lastResponseAt ?? startedAt;
     const elapsed = statusBaseAt ? Date.now() / 1000 - statusBaseAt : undefined;
     const rawStatus = determineStatus(
-      cpuPercent,
+      resourceUsageAvailable ? cpuPercent : Number.NaN,
       elapsed,
       sessionMatched,
       phase,
@@ -556,6 +565,7 @@ export async function scanAgents(
       cwd,
       cpuPercent,
       memoryMb,
+      resourceUsageAvailable,
       status,
       startedAt,
       processStartedAt,
