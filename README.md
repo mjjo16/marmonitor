@@ -223,6 +223,18 @@ marmonitor jump-back    # Return to pane before last jump
 marmonitor help         # All commands and options
 ```
 
+`marmonitor status --json` exits with code 0 when its snapshot is fresh, including
+when `agents` is an empty array. Successful responses include
+`snapshot: { "health": "fresh", "ageMs": ... }` alongside `system` and `agents`.
+The statusline displays a fresh empty inventory as `AI:0`.
+
+An unavailable snapshot produces exit code 1 and JSON such as
+`{ "error": "snapshot-unavailable", "snapshot": { "health": "stale", "ageMs": 20000 } }`.
+Other health values are `missing`, `invalid`, and `unreadable`. These error responses
+omit `agents`; integrations should check the exit code before reading the inventory.
+Snapshot health describes file availability and freshness. Daemon process health
+requires a separate check.
+
 ### Activity log
 
 Track what your AI sessions actually did — file edits, bash commands, tokens used:

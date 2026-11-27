@@ -222,6 +222,18 @@ marmonitor jump-back    # 마지막 점프 이전 패널로 복귀
 marmonitor help         # 모든 명령어 및 옵션
 ```
 
+`marmonitor status --json`은 snapshot이 최신이면 `agents`가 빈 배열이어도
+종료코드 0을 반환합니다. 성공 응답에는 `system`, `agents`와 함께
+`snapshot: { "health": "fresh", "ageMs": ... }`가 포함됩니다.
+최신 snapshot의 세션이 0개이면 상태바에는 `AI:0`으로 표시합니다.
+
+snapshot을 사용할 수 없으면 종료코드 1과 함께 다음과 같은 JSON을 반환합니다.
+`{ "error": "snapshot-unavailable", "snapshot": { "health": "stale", "ageMs": 20000 } }`
+다른 health 값은 `missing`, `invalid`, `unreadable`입니다. 오류 응답에는
+`agents`가 없으므로 연동 프로그램은 종료코드를 확인한 뒤 목록을 읽어야 합니다.
+snapshot health는 파일의 가용성과 최신성을 나타냅니다. 데몬 프로세스의 생존은
+별도로 확인해야 합니다.
+
 ### 활동 로그
 
 AI 세션이 실제로 수행한 작업을 추적합니다 — 파일 편집, bash 명령어, 사용 토큰:
