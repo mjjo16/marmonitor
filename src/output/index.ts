@@ -355,9 +355,12 @@ export async function printStatus(agents: AgentSession[]): Promise<void> {
 }
 
 /** Print agent status as JSON */
-export async function printStatusJson(agents: AgentSession[]): Promise<void> {
+export async function printStatusJson(
+  agents: AgentSession[],
+  snapshot?: { health: string; ageMs: number },
+): Promise<void> {
   const sys = await getSystemInfo();
-  console.log(JSON.stringify({ system: sys, agents }, null, 2));
+  console.log(JSON.stringify({ system: sys, agents, ...(snapshot ? { snapshot } : {}) }, null, 2));
 }
 
 export function printCleanPlan(agents: AgentSession[], kill: boolean): void {
