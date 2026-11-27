@@ -7,6 +7,7 @@ import { open, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { indexCodexSessionsFromSqlite } from "./codex-sqlite.js";
+import { CODEX_VALUE_OPTIONS, getCodexProcessArguments } from "./process.js";
 
 import type { MarmonitorConfig } from "../config/index.js";
 import { resolveRuntimeDataPaths } from "../config/index.js";
@@ -360,12 +361,24 @@ export async function indexCodexSessions(
   return sessions;
 }
 
-/** `codex resume <uuid>` — the thread the process explicitly reopened. */
-const CODEX_RESUME_ID_RE =
-  /\bresume\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
-
-/** `--session-id <id>` — used by the ChatGPT desktop app's helper. */
-const CODEX_SESSION_ID_FLAG_RE = /--session[-_]id[=\s]+([0-9a-f][0-9a-f-]{7,})/i;
+const CODEX_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CODEX_SESSION_ID_RE =
+  /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const CODEX_BOOLEAN_OPTIONS = new Set([
+  "--all",
+  "--include-non-interactive",
+  "--strict-config",
+  "--oss",
+  "--approve-for-me",
+  "--dangerously-bypass-approvals-and-sandbox",
+  "--dangerously-bypass-hook-trust",
+  "--worktree",
+  "--search",
+  "--no-alt-screen",
+  "--no-daemon",
+  "--full-auto",
+  "--yolo",
+]);
 
 /**
  * Session id a Codex process names in its own command line.
@@ -378,8 +391,41 @@ const CODEX_SESSION_ID_FLAG_RE = /--session[-_]id[=\s]+([0-9a-f][0-9a-f-]{7,})/i
  */
 export function parseCodexSessionIdFromCmd(cmd: string | undefined): string | undefined {
   if (!cmd) return undefined;
-  const match = CODEX_RESUME_ID_RE.exec(cmd) ?? CODEX_SESSION_ID_FLAG_RE.exec(cmd);
-  return match?.[1]?.toLowerCase();
+  const args = getCodexProcessArguments(cmd);
+  if (!args) return undefined;
+  let resume = false;
+  let declared: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const option = arg.split("=", 1)[0];
+    if (arg === "--") return declared;
+    if (["--last", "--help", "-h", "--version", "-V"].includes(arg)) return undefined;
+    // Image options are variadic; a display string cannot prove where their values end.
+    if (option === "--image" || option === "-i") return undefined;
+    if (option === "--session-id" || option === "--session_id") {
+      const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : args[++i];
+      if (!value || !CODEX_SESSION_ID_RE.test(value)) return undefined;
+      if (declared && declared !== value.toLowerCase()) return undefined;
+      declared = value.toLowerCase();
+    } else if (CODEX_VALUE_OPTIONS.has(option)) {
+      if (!arg.includes("=")) {
+        if (args[i + 1] === undefined) return undefined;
+        i++;
+      }
+    } else if (CODEX_BOOLEAN_OPTIONS.has(arg)) {
+      // Options may appear before or after the resume subcommand.
+    } else if (arg.startsWith("-")) {
+      // Unknown options may consume a value. Do not guess a positional boundary.
+      return undefined;
+    } else if (!resume) {
+      if (arg.toLowerCase() !== "resume") return declared;
+      resume = true;
+    } else {
+      const resumed = arg.toLowerCase();
+      return CODEX_UUID_RE.test(arg) && (!declared || declared === resumed) ? resumed : undefined;
+    }
+  }
+  return declared;
 }
 
 export interface CodexSessionPick {

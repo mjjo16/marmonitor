@@ -144,10 +144,34 @@ function commandExecutable(
 // ps args is a display string, not lossless argv. Respect quotes when present;
 // never search later words for an entry point if the first one is ambiguous.
 function commandWords(command: string): string[] {
-  return Array.from(
-    command.matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'|([^\s]+)/g),
-    (match) => match[1] ?? match[2] ?? match[3],
-  );
+  const words: string[] = [];
+  let word = "";
+  let started = false;
+  let quote: string | undefined;
+  for (let i = 0; i < command.length; i++) {
+    const char = command[i];
+    if (char === quote) {
+      quote = undefined;
+    } else if (char === "\\" && quote !== "'") {
+      if (i + 1 >= command.length) return [];
+      word += command[++i];
+      started = true;
+    } else if (!quote && (char === "'" || char === '"')) {
+      quote = char;
+      started = true;
+    } else if (!quote && /\s/.test(char)) {
+      if (started) words.push(word);
+      word = "";
+      started = false;
+    } else {
+      word += char;
+      started = true;
+    }
+  }
+  // A display string with incomplete quoting is not enough identity evidence.
+  if (quote) return [];
+  if (started) words.push(word);
+  return words;
 }
 
 const NODE_VALUE_OPTIONS = new Set([
@@ -159,7 +183,7 @@ const NODE_VALUE_OPTIONS = new Set([
   "--conditions",
   "-C",
 ]);
-const CODEX_VALUE_OPTIONS = new Set([
+export const CODEX_VALUE_OPTIONS = new Set([
   "-c",
   "--config",
   "-m",
@@ -262,6 +286,21 @@ function nodeEntryPoint(command: string): { executable: string; args: string[] }
       return { executable: arg, args: node.args.slice(i + 1) };
     }
   }
+  return undefined;
+}
+
+/** Arguments belonging to a native Codex executable or supported Node entry point.
+ * Prompt text and other programs mentioning Codex do not establish executable identity. */
+export function getCodexProcessArguments(command: string): string[] | undefined {
+  const native = commandExecutable(command, "codex");
+  if (native) return native.args;
+  const script = nodeEntryPoint(command);
+  if (
+    script &&
+    (script.executable.split(/[/\\]/).pop()?.toLowerCase() === "codex" ||
+      NODE_ENTRY_POINTS.Codex.test(script.executable))
+  )
+    return script.args;
   return undefined;
 }
 
