@@ -282,6 +282,10 @@ All settings are customizable via `@marmonitor-*` options. See the [plugin READM
 
 Set `display.statuslineLabel` to `auto` (default), `path`, or `tmux`. Auto keeps unique path labels short and appends verified coordinates such as `@local:2.3` when paths or shortened names collide. If a duplicate session has no verified pane, or its location is too long for a narrow layout, a PID suffix keeps it distinct. Click targets remain PID-based.
 
+Session jumps and terminal-screen status checks require verified process-tree or
+terminal ownership. When ownership cannot be established, marmonitor leaves the
+location unresolved even if exactly one pane has the same working directory.
+
 tmux badges and terminal text output can share one style via `integration.tmux.badgeStyle`.
 
 - `basic` — default colored pills
