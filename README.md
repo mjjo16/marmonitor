@@ -117,6 +117,17 @@ This design is also the reason marmonitor can correctly track sessions across `/
 
 </details>
 
+## What's new in v0.2.7
+
+This release focuses on trustworthy session identity and safer tmux actions:
+
+- Claude and Codex sessions are matched using stronger process and session evidence, reducing cross-session mix-ups in the same project.
+- Live CLI processes remain visible when metadata or CPU/memory measurements are unavailable; missing measurements are shown as unknown rather than treated as zero.
+- Pane jumps and screen inspection require verified process or terminal ownership. Duplicate statusline labels use verified tmux coordinates or a PID fallback.
+- `marmonitor status --json` reports snapshot health and age, and distinguishes a fresh empty inventory from an unavailable snapshot. `clean --kill` requires explicit PIDs.
+
+See the [v0.2.7 changelog](https://github.com/mjjo16/marmonitor/blob/main/CHANGELOG.md) for the complete list.
+
 ## Supported Agents
 
 | Agent | Detection | Session Enrichment | Phase Tracking |
@@ -215,6 +226,18 @@ The daemon must be running for all other commands to work. `marmonitor setup tmu
 | `prefix + m` | Dock — compact monitor pane |
 | `Option+1~5` | Direct jump to attention session #1~5 |
 | `Option+`` | Jump back to previous pane |
+
+### Demo: last-turn copy
+
+Watch the `prefix + y` workflow in the [v0.2.6 release demo](https://github.com/mjjo16/marmonitor/releases/tag/v0.2.6).
+
+The demo shows the intended multi-session flow:
+- Copy the latest AI response from one session with `prefix + y`
+- Jump to another AI session with `Option+1~5`
+- Paste the copied response into that session's input box, add a short note, and submit
+- Jump back and verify the pasted text matches the original assistant turn
+
+This is where `marmonitor` becomes more than a status bar: attention/jump helps you reach the right pane quickly, and last-turn copy lets you move useful AI output across sessions without tmux copy-mode or manual scrolling.
 
 ### CLI commands
 
