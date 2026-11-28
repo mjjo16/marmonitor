@@ -3,7 +3,8 @@
  * Used by both the daemon loop and CLI commands.
  */
 
-import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 export async function writeDaemonPid(pidPath: string, pid: number): Promise<void> {
@@ -35,22 +36,57 @@ export async function isDaemonRunning(pidPath: string): Promise<boolean> {
 }
 
 export async function writeDaemonSnapshot(snapshotPath: string, data: unknown[]): Promise<void> {
+  const temporaryPath = `${snapshotPath}.${process.pid}.${randomUUID()}.tmp`;
   try {
     await mkdir(dirname(snapshotPath), { recursive: true });
-    await writeFile(snapshotPath, JSON.stringify(data), "utf-8");
+    await writeFile(temporaryPath, JSON.stringify(data), {
+      encoding: "utf-8",
+      mode: 0o600,
+      flag: "wx",
+    });
+    await rename(temporaryPath, snapshotPath);
   } catch {
     // snapshot write failures must never crash the daemon
+  } finally {
+    await unlink(temporaryPath).catch(() => {});
   }
 }
 
-export async function readDaemonSnapshot(snapshotPath: string, ttlMs: number): Promise<unknown[]> {
+export type SnapshotReadResult =
+  | { health: "fresh" | "stale"; agents: unknown[]; ageMs: number }
+  | { health: "missing" | "unreadable" | "invalid" };
+
+/** Read data and age from the same file generation, including during atomic replacement.
+ * Stale data is diagnostic evidence; callers must explicitly require fresh data for actions. */
+export async function readDaemonSnapshotResult(
+  snapshotPath: string,
+  ttlMs: number,
+): Promise<SnapshotReadResult> {
   try {
-    const fileStat = await stat(snapshotPath);
-    if (Date.now() - fileStat.mtimeMs > ttlMs) return [];
-    const raw = await readFile(snapshotPath, "utf-8");
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+    const file = await open(snapshotPath, "r");
+    try {
+      const [fileStat, raw] = await Promise.all([file.stat(), file.readFile("utf-8")]);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return { health: "invalid" };
+      }
+      if (!Array.isArray(parsed)) return { health: "invalid" };
+      const ageMs = Math.max(0, Date.now() - fileStat.mtimeMs);
+      return { health: ageMs > ttlMs ? "stale" : "fresh", agents: parsed, ageMs };
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    return {
+      health: (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable",
+    };
   }
+}
+
+/** Compatibility helper for consumers that accept only fresh data. */
+export async function readDaemonSnapshot(snapshotPath: string, ttlMs: number): Promise<unknown[]> {
+  const result = await readDaemonSnapshotResult(snapshotPath, ttlMs);
+  return result.health === "fresh" ? result.agents : [];
 }

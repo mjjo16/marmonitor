@@ -46,7 +46,12 @@ import {
 import { TERMINAL_RESTORE_SEQUENCE, formatProcessFailure } from "./process-safety.js";
 import { detectClaudePhase, resolveClaudeSessionFile } from "./scanner/claude.js";
 import { detectCodexPhase, indexCodexSessions, matchCodexSession } from "./scanner/codex.js";
-import { isDaemonRunning, readDaemonPid, readDaemonSnapshot } from "./scanner/daemon-utils.js";
+import {
+  isDaemonRunning,
+  readDaemonPid,
+  readDaemonSnapshot,
+  readDaemonSnapshotResult,
+} from "./scanner/daemon-utils.js";
 import { parseGeminiSession, resolveGeminiChatFile } from "./scanner/gemini.js";
 import { scanAgents } from "./scanner/index.js";
 import { loadRegistryFromFile } from "./scanner/session-registry.js";
@@ -571,19 +576,34 @@ async function writeCachedStatusline(
 const DAEMON_DIR = join(tmpdir(), "marmonitor");
 const DAEMON_PID_PATH = join(DAEMON_DIR, "daemon.pid");
 const DAEMON_SNAPSHOT_PATH = join(DAEMON_DIR, "daemon-snapshot.json");
-const DAEMON_NOT_RUNNING = "Daemon not running. Run: marmonitor start";
 
 async function getAgentsSnapshot(): Promise<AgentSession[]> {
   return (await readDaemonSnapshot(DAEMON_SNAPSHOT_PATH, 5_000)) as AgentSession[];
 }
 
-async function requireDaemonSnapshot(): Promise<AgentSession[]> {
-  const agents = await getAgentsSnapshot();
-  if (agents.length === 0) {
-    console.error(DAEMON_NOT_RUNNING);
+async function requireFreshSnapshot(jsonErrors = false) {
+  const snapshot = await readDaemonSnapshotResult(DAEMON_SNAPSHOT_PATH, 5_000);
+  if (snapshot.health !== "fresh") {
+    const detail = snapshot.health === "stale" ? ` (${Math.round(snapshot.ageMs)}ms old)` : "";
+    if (jsonErrors) {
+      console.log(
+        JSON.stringify({
+          error: "snapshot-unavailable",
+          snapshot: {
+            health: snapshot.health,
+            ...(snapshot.health === "stale" ? { ageMs: snapshot.ageMs } : {}),
+          },
+        }),
+      );
+    }
+    console.error(`Daemon snapshot ${snapshot.health}${detail}; current sessions are unavailable.`);
     process.exit(1);
   }
-  return agents;
+  return snapshot;
+}
+
+async function requireDaemonSnapshot(): Promise<AgentSession[]> {
+  return (await requireFreshSnapshot()).agents as AgentSession[];
 }
 
 async function loadSessionRegistry(): Promise<
@@ -644,11 +664,12 @@ program
             return;
           }
         }
-        const agents = await getAgentsSnapshot();
-        if (agents.length === 0) {
+        const snapshot = await readDaemonSnapshotResult(DAEMON_SNAPSHOT_PATH, 5_000);
+        if (snapshot.health !== "fresh") {
           console.log(renderUnavailableStatusline(opts.statuslineFormat));
           return;
         }
+        const agents = snapshot.agents as AgentSession[];
         // Check jump-back anchor and resolve active agent for tmux-badges
         let hasJumpAnchor = false;
         let activeAgentPid: number | undefined;
@@ -702,11 +723,12 @@ program
   .option("--json", "Output as JSON")
   .option("--config <path>", "Path to settings.json")
   .action(async (opts) => {
-    const agents = await requireDaemonSnapshot();
+    const snapshot = await requireFreshSnapshot(opts.json);
+    const agents = snapshot.agents as AgentSession[];
     const config = await loadConfig(resolveConfigPath(opts));
     applyTerminalStyle(config.integration.tmux.badgeStyle);
     if (opts.json) {
-      await printStatusJson(agents);
+      await printStatusJson(agents, { health: snapshot.health, ageMs: snapshot.ageMs });
     } else {
       await printStatus(agents);
 
