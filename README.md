@@ -104,6 +104,11 @@ Each agent traverses this chain differently:
 | **Codex** | `cwd + processStartedAt` matched against SQLite thread index | Rollout JSONL or SQLite row, via binding registry keyed on `pid + processStartedAt` | Freshness correction via binding registry TTL |
 | **Gemini** | `cwd` → resolved project dir under `~/.gemini/tmp/` | Latest `chats/session-*.json` by mtime | Lightweight — single active session per project dir |
 
+Command-line session identity is read from the Codex executable's actual resume
+argument or explicit session-ID option. UUIDs inside prompts, configuration values,
+and child-tool commands are excluded. Unknown options or ambiguous variadic image
+arguments do not establish command-line session identity.
+
 ### Why this matters
 
 The binding layer is what makes the numbers in your status bar trustworthy. A `direct` binding means the file path was confirmed from session metadata — marmonitor won't swap it without evidence. A `provisional` binding is held until a direct file appears, then promoted automatically. Reconciliation only overrides when specific conditions are met (mtime lead, metadata confirmation, active file guard) — not on every scan.

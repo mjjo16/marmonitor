@@ -105,6 +105,11 @@ PID
 | **Codex** | `cwd + processStartedAt`를 SQLite thread index와 매칭 | `pid + processStartedAt` 키의 binding registry를 통해 rollout JSONL 또는 SQLite row | binding registry TTL 기반 freshness 보정 |
 | **Gemini** | `cwd` → `~/.gemini/tmp/` 하위 project dir 탐색 | mtime 기준 최신 `chats/session-*.json` | 경량 — 프로젝트 디렉터리당 단일 활성 세션 |
 
+명령행의 대화 ID는 Codex 실행 파일의 실제 resume 인자 또는 명시적 session-ID
+옵션에서 읽습니다. 프롬프트·설정 값·자식 도구 명령에 들어 있는 UUID는 제외합니다.
+알 수 없는 옵션이나 경계가 모호한 여러 이미지 인자는 명령행 대화 ID의 근거로
+사용하지 않습니다.
+
 ### 왜 중요한가
 
 바인딩 레이어가 상태바에 표시되는 숫자의 신뢰성을 결정합니다. `direct` 바인딩은 세션 메타데이터로 파일 경로가 확인된 상태 — 근거 없이는 교체되지 않습니다. `provisional` 바인딩은 direct 파일이 확인될 때까지 유지되다 자동으로 승격됩니다. Reconciliation은 특정 조건(mtime 격차, 메타데이터 확인, 활성 파일 가드)이 충족될 때만 override를 실행하며, 매 스캔마다 재판단하지 않습니다.

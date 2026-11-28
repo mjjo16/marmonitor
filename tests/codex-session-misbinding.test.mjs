@@ -47,8 +47,12 @@ describe("parseCodexSessionIdFromCmd (#114)", () => {
     assert.equal(parseCodexSessionIdFromCmd(RESUME_CMD), RESUMED);
   });
 
-  it("reads a --session-id flag", () => {
-    assert.equal(parseCodexSessionIdFromCmd(SANDBOX_CMD), "77be15a298294e26b50673b51ad85286");
+  it("does not read a child tool's session-id flag beyond the sandbox command", () => {
+    assert.equal(parseCodexSessionIdFromCmd(SANDBOX_CMD), undefined);
+    assert.equal(
+      parseCodexSessionIdFromCmd("codex --session-id 77be15a298294e26b50673b51ad85286"),
+      "77be15a298294e26b50673b51ad85286",
+    );
   });
 
   it("normalises case", () => {
@@ -62,6 +66,49 @@ describe("parseCodexSessionIdFromCmd (#114)", () => {
 
   it("does not mistake a bare word for an id", () => {
     assert.equal(parseCodexSessionIdFromCmd("codex resume latest"), undefined);
+  });
+
+  it("ignores resume and session-id text in prompts, option values and other executables", () => {
+    for (const cmd of [
+      `codex 'explain resume ${RESUMED}'`,
+      `codex explain resume ${RESUMED}`,
+      `codex 'explain --session-id ${RESUMED}'`,
+      `codex --model 'resume ${RESUMED}'`,
+      `codex -c note="some resume ${RESUMED}"`,
+      `codex --config=note="some resume ${RESUMED}"`,
+      `codex -- resume ${RESUMED}`,
+      `echo codex resume ${RESUMED}`,
+      `node /repo/task.js codex resume ${RESUMED}`,
+      `codex resume session-name 'resume ${RESUMED}'`,
+      `codex --future-value resume ${RESUMED}`,
+      `codex resume --last '${RESUMED}'`,
+      `codex resume --image photo.png ${RESUMED}`,
+    ])
+      assert.equal(parseCodexSessionIdFromCmd(cmd), undefined, cmd);
+  });
+
+  it("reads the resume ID around supported options and Node entry points", () => {
+    for (const cmd of [
+      `codex resume --all ${RESUMED}`,
+      `codex --model gpt-5 resume --all ${RESUMED}`,
+      `codex --model=gpt-5 resume -C /repo ${RESUMED}`,
+      `codex -c note="some resume ${STALE}" resume ${RESUMED}`,
+      `node --require /tmp/preload.cjs /opt/node_modules/@openai/codex/bin/codex.js resume ${RESUMED}`,
+      `"/Applications/CLI Tools/codex" resume ${RESUMED}`,
+      `codex resume ${RESUMED} 'explain --session-id ${STALE}'`,
+    ])
+      assert.equal(parseCodexSessionIdFromCmd(cmd), RESUMED, cmd);
+  });
+
+  it("refuses truncated IDs, incomplete quoting and contradictory explicit flags", () => {
+    for (const cmd of [
+      `codex resume ${RESUMED}oops`,
+      `codex resume '${RESUMED}`,
+      "codex --session-id=abc12345",
+      `codex --session-id ${RESUMED} --session_id ${STALE}`,
+      `codex --session-id ${RESUMED} resume ${STALE}`,
+    ])
+      assert.equal(parseCodexSessionIdFromCmd(cmd), undefined, cmd);
   });
 });
 
