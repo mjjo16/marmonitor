@@ -267,6 +267,15 @@ marmonitor activity --json           # JSON 출력
 | `[Dead]` | 세션 파일은 있지만 프로세스가 종료됨 |
 | `[Unmatched]` | 실행 중인 CLI의 세션 메타데이터를 아직 연결하지 못함 (실행 수에는 포함) |
 
+자원 측정에 실패해도 확인된 CLI는 목록에 유지하고 `resourceUsageAvailable: false`로
+표시합니다. 자원 값은 화면에 `?`로 표시하며, JSON 소비자는 이 값이 false이면
+숫자 CPU·메모리 필드를 측정값으로 사용하지 않아야 합니다. CPU 측정 실패만으로
+세션이 멈췄다고 판정하지 않습니다.
+
+배치 자원 조회가 거부되면 PID별로 재측정합니다. 유효한 측정값이 없는 PID는
+대화 연결 전에 signal 0으로 확인해 `ESRCH`이면 제외하고, `EPERM`이면 생존한
+실행으로 유지합니다.
+
 ## tmux 플러그인
 
 [marmonitor-tmux](https://github.com/mjjo16/marmonitor-tmux) 플러그인이 tmux 설정을 자동으로 처리합니다:

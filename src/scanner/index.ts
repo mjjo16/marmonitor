@@ -91,6 +91,18 @@ export function isBatchableClaudeMtimeRequest<
   return Number.isFinite(request.processStartedAt);
 }
 
+type ResourceSample = { cpu: number; memory: number };
+
+function hasResourceSample(sample: ResourceSample | undefined): sample is ResourceSample {
+  return Boolean(
+    sample &&
+      Number.isFinite(sample.cpu) &&
+      sample.cpu >= 0 &&
+      Number.isFinite(sample.memory) &&
+      sample.memory >= 0,
+  );
+}
+
 /** Scan for all running AI agent sessions */
 export async function scanAgents(
   config: MarmonitorConfig,
@@ -127,7 +139,7 @@ export async function scanAgents(
   perfEnd("ps-list");
 
   // Filter to agent processes
-  const agentProcesses: Array<{ proc: (typeof processes)[0]; agentName: string }> = [];
+  let agentProcesses: Array<{ proc: (typeof processes)[0]; agentName: string }> = [];
   for (const proc of processes) {
     const agentName = _detectAgent(proc, config);
     if (!agentName) continue;
@@ -139,13 +151,33 @@ export async function scanAgents(
   // 2. Batch pidusage
   perfStart("pidusage");
   const pids = agentProcesses.map((a) => a.proc.pid);
-  let usageMap: Record<number, { cpu: number; memory: number }> = {};
-  try {
-    usageMap = await pidusage(pids);
-  } catch {
-    // some PIDs may have exited
+  let usageMap: Record<number, ResourceSample> = {};
+  if (pids.length > 0) {
+    try {
+      usageMap = await pidusage(pids);
+    } catch {
+      // One rejected batch must not erase measurements for every other PID.
+      const retried = await Promise.allSettled(pids.map(async (pid) => pidusage(pid)));
+      for (let i = 0; i < retried.length; i++) {
+        const result = retried[i];
+        if (result.status === "fulfilled") usageMap[pids[i]] = result.value;
+      }
+    }
   }
   perfEnd("pidusage");
+
+  // A successful batch can omit PIDs that exited after the process census.
+  // Resolve missing/invalid samples before they can reserve session ownership.
+  agentProcesses = agentProcesses.filter(({ proc }) => {
+    if (hasResourceSample(usageMap[proc.pid])) return true;
+    try {
+      process.kill(proc.pid, 0);
+      return true;
+    } catch (error) {
+      // ESRCH proves exit. EPERM proves existence; other failures remain unknown.
+      return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    }
+  });
 
   // 3. Pre-index Codex sessions (once, shared across all Codex processes)
   const codexCwdEntries = isFullEnrichment
@@ -282,11 +314,14 @@ export async function scanAgents(
   // 4. Build sessions with enrichment (concurrency limited)
   const sessionPromises = agentProcesses.map(({ proc, agentName }) => async () => {
     const usage = usageMap[proc.pid];
-    const cpuPercent = usage ? Math.round(usage.cpu * 10) / 10 : 0;
-    const memoryMb = usage ? Math.round((usage.memory / (1024 * 1024)) * 10) / 10 : 0;
+    const resourceUsageAvailable = hasResourceSample(usage);
+    const cpuPercent = resourceUsageAvailable ? Math.round(usage.cpu * 10) / 10 : 0;
+    const memoryMb = resourceUsageAvailable
+      ? Math.round((usage.memory / (1024 * 1024)) * 10) / 10
+      : 0;
 
-    // Skip tiny processes (spawners/wrappers)
-    if (memoryMb < config.status.minMemoryMb) return null;
+    // A failed measurement is not evidence that an observed process is tiny or absent.
+    if (resourceUsageAvailable && memoryMb < config.status.minMemoryMb) return null;
 
     let cwd = "unknown";
     let sessionId: string | undefined;
@@ -522,7 +557,7 @@ export async function scanAgents(
     const statusBaseAt = lastActivityAt ?? lastResponseAt ?? startedAt;
     const elapsed = statusBaseAt ? Date.now() / 1000 - statusBaseAt : undefined;
     const rawStatus = determineStatus(
-      cpuPercent,
+      resourceUsageAvailable ? cpuPercent : Number.NaN,
       elapsed,
       sessionMatched,
       phase,
@@ -556,6 +591,7 @@ export async function scanAgents(
       cwd,
       cpuPercent,
       memoryMb,
+      resourceUsageAvailable,
       status,
       startedAt,
       processStartedAt,

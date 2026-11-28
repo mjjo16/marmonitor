@@ -285,8 +285,8 @@ export async function printStatus(agents: AgentSession[]): Promise<void> {
       const rawStatus = coloredLabel + " ".repeat(Math.max(0, W.status - statusLabel2.length));
       const agentStr = a.agentName === "Claude Code" ? "Claude" : a.agentName;
       const modelStr = abbreviateModel(a.model);
-      const cpu = `${a.cpuPercent}%`;
-      const mem = `${a.memoryMb.toFixed(0)}MB`;
+      const cpu = a.resourceUsageAvailable === false ? "?" : `${a.cpuPercent}%`;
+      const mem = a.resourceUsageAvailable === false ? "?" : `${a.memoryMb.toFixed(0)}MB`;
       const last = a.lastResponseAt
         ? formatElapsedCompactTable(a.lastResponseAt)
         : a.lastActivityAt
@@ -317,8 +317,11 @@ export async function printStatus(agents: AgentSession[]): Promise<void> {
             "└─".padEnd(W.agent),
             " ".repeat(W.model),
             String(w.pid).padEnd(W.pid),
-            padVisibleRight(`${w.cpuPercent}%`, W.cpu),
-            padVisibleRight(`${w.memoryMb.toFixed(0)}MB`, W.mem),
+            padVisibleRight(w.resourceUsageAvailable === false ? "?" : `${w.cpuPercent}%`, W.cpu),
+            padVisibleRight(
+              w.resourceUsageAvailable === false ? "?" : `${w.memoryMb.toFixed(0)}MB`,
+              W.mem,
+            ),
           ].join(" ");
           console.log(chalk.dim(`  ${wLine}`));
         }
@@ -335,7 +338,7 @@ export async function printStatus(agents: AgentSession[]): Promise<void> {
     for (const a of unmatched) {
       const agent = agentLabel(a.agentName);
       console.log(
-        `  ${chalk.magenta("[Unmatched]")}  ${agent}  PID:${a.pid}  MEM:${a.memoryMb.toFixed(0)}MB${runtimeLabel(a.runtimeSource)}  ${chalk.dim(shortenPath(a.cwd))}`,
+        `  ${chalk.magenta("[Unmatched]")}  ${agent}  PID:${a.pid}  MEM:${a.resourceUsageAvailable === false ? "?" : `${a.memoryMb.toFixed(0)}MB`}${runtimeLabel(a.runtimeSource)}  ${chalk.dim(shortenPath(a.cwd))}`,
       );
     }
   }
@@ -378,7 +381,7 @@ export function printCleanPlan(agents: AgentSession[], kill: boolean): void {
   for (const agent of agents) {
     const label = agentLabel(agent.agentName);
     console.log(
-      `  ${label} PID:${agent.pid}  MEM:${agent.memoryMb.toFixed(0)}MB${runtimeLabel(agent.runtimeSource)}  ${shortenPath(agent.cwd)}`,
+      `  ${label} PID:${agent.pid}  MEM:${agent.resourceUsageAvailable === false ? "?" : `${agent.memoryMb.toFixed(0)}MB`}${runtimeLabel(agent.runtimeSource)}  ${shortenPath(agent.cwd)}`,
     );
   }
 }
@@ -400,6 +403,7 @@ export function printCleanJson(
           cwd: agent.cwd,
           runtimeSource: agent.runtimeSource,
           memoryMb: agent.memoryMb,
+          resourceUsageAvailable: agent.resourceUsageAvailable,
         })),
       },
       null,
@@ -483,7 +487,10 @@ function jumpAttentionLine(item: ReturnType<typeof buildJumpAttentionItems>[numb
     : item.lastActivityAt
       ? chalk.dim(`  last activity ${formatElapsed(item.lastActivityAt)}`)
       : "";
-  const stats = `CPU:${item.cpuPercent ?? 0}% MEM:${item.memoryMb?.toFixed(0) ?? "0"}MB`;
+  const stats =
+    item.resourceUsageAvailable === false
+      ? "CPU:? MEM:?"
+      : `CPU:${item.cpuPercent ?? 0}% MEM:${item.memoryMb?.toFixed(0) ?? "0"}MB`;
   const status = jumpAttentionStatusLabel(item);
   const icon = jumpAttentionPhaseIcon(item);
   const agent = agentLabel(item.agentName).padEnd(8);

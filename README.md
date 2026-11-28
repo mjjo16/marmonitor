@@ -268,6 +268,15 @@ Activity is collected automatically by the daemon and stored in `~/.config/marmo
 | `[Dead]` | Session file exists but process is gone |
 | `[Unmatched]` | Running CLI whose session metadata is not yet bound (included in session counts) |
 
+When resource measurement fails, detected CLIs remain in the inventory with
+`resourceUsageAvailable: false`. Resource displays use `?`. JSON consumers should
+ignore the numeric CPU/memory placeholders when this flag is false. A failed CPU
+measurement alone cannot establish that a session is stalled.
+
+Rejected resource batches are retried per PID. PIDs without valid measurements
+are checked with signal zero before session matching: `ESRCH` excludes an exited
+process, while `EPERM` preserves it as an existing process.
+
 ## tmux Plugin
 
 The [marmonitor-tmux](https://github.com/mjjo16/marmonitor-tmux) plugin handles all tmux setup automatically:

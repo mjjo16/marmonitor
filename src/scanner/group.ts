@@ -16,6 +16,7 @@ export function propagateWorkerStateToParent(
     | "startedAt"
     | "cpuPercent"
     | "memoryMb"
+    | "resourceUsageAvailable"
   >,
 ): AgentSession {
   if (child.status !== "Active") return parent;
@@ -33,6 +34,8 @@ export function propagateWorkerStateToParent(
     phase: inheritedPhase,
     cpuPercent: parent.cpuPercent + (("cpuPercent" in child && child.cpuPercent) || 0),
     memoryMb: parent.memoryMb + (("memoryMb" in child && child.memoryMb) || 0),
+    resourceUsageAvailable:
+      parent.resourceUsageAvailable !== false && child.resourceUsageAvailable !== false,
     startedAt:
       parent.startedAt && child.startedAt
         ? Math.min(parent.startedAt, child.startedAt)
@@ -75,11 +78,13 @@ export function groupByParent(sessions: AgentSession[]): AgentSession[] {
           pid: session.pid,
           cpuPercent: session.cpuPercent,
           memoryMb: session.memoryMb,
+          resourceUsageAvailable: session.resourceUsageAvailable,
           status: session.status,
         });
         const propagated = propagateWorkerStateToParent(parent, session);
         parent.cpuPercent = propagated.cpuPercent;
         parent.memoryMb = propagated.memoryMb;
+        parent.resourceUsageAvailable = propagated.resourceUsageAvailable;
         parent.status = propagated.status;
         parent.phase = propagated.phase;
         parent.startedAt = propagated.startedAt;
