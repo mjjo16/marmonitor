@@ -104,6 +104,11 @@ Each agent traverses this chain differently:
 | **Codex** | `cwd + processStartedAt` matched against SQLite thread index | Rollout JSONL or SQLite row, via binding registry keyed on `pid + processStartedAt` | Freshness correction via binding registry TTL |
 | **Gemini** | `cwd` → resolved project dir under `~/.gemini/tmp/` | Latest `chats/session-*.json` by mtime | Lightweight — single active session per project dir |
 
+Command-line session identity is read from the Codex executable's actual resume
+argument or explicit session-ID option. UUIDs inside prompts, configuration values,
+and child-tool commands are excluded. Unknown options or ambiguous variadic image
+arguments do not establish command-line session identity.
+
 ### Why this matters
 
 The binding layer is what makes the numbers in your status bar trustworthy. A `direct` binding means the file path was confirmed from session metadata — marmonitor won't swap it without evidence. A `provisional` binding is held until a direct file appears, then promoted automatically. Reconciliation only overrides when specific conditions are met (mtime lead, metadata confirmation, active file guard) — not on every scan.
@@ -223,6 +228,18 @@ marmonitor jump-back    # Return to pane before last jump
 marmonitor help         # All commands and options
 ```
 
+`marmonitor status --json` exits with code 0 when its snapshot is fresh, including
+when `agents` is an empty array. Successful responses include
+`snapshot: { "health": "fresh", "ageMs": ... }` alongside `system` and `agents`.
+The statusline displays a fresh empty inventory as `AI:0`.
+
+An unavailable snapshot produces exit code 1 and JSON such as
+`{ "error": "snapshot-unavailable", "snapshot": { "health": "stale", "ageMs": 20000 } }`.
+Other health values are `missing`, `invalid`, and `unreadable`. These error responses
+omit `agents`; integrations should check the exit code before reading the inventory.
+Snapshot health describes file availability and freshness. Daemon process health
+requires a separate check.
+
 ### Activity log
 
 Track what your AI sessions actually did — file edits, bash commands, tokens used:
@@ -254,7 +271,16 @@ Activity is collected automatically by the daemon and stored in `~/.config/marmo
 | `[Idle]` | Process alive, no recent activity |
 | `[Stalled]` | No activity for extended period |
 | `[Dead]` | Session file exists but process is gone |
-| `[Unmatched]` | AI process found but no matching session |
+| `[Unmatched]` | Running CLI whose session metadata is not yet bound (included in session counts) |
+
+When resource measurement fails, detected CLIs remain in the inventory with
+`resourceUsageAvailable: false`. Resource displays use `?`. JSON consumers should
+ignore the numeric CPU/memory placeholders when this flag is false. A failed CPU
+measurement alone cannot establish that a session is stalled.
+
+Rejected resource batches are retried per PID. PIDs without valid measurements
+are checked with signal zero before session matching: `ESRCH` excludes an exited
+process, while `EPERM` preserves it as an existing process.
 
 ## tmux Plugin
 
@@ -267,6 +293,12 @@ The [marmonitor-tmux](https://github.com/mjjo16/marmonitor-tmux) plugin handles 
 All settings are customizable via `@marmonitor-*` options. See the [plugin README](https://github.com/mjjo16/marmonitor-tmux) for details.
 
 ### Badge styles
+
+Set `display.statuslineLabel` to `auto` (default), `path`, or `tmux`. Auto keeps unique path labels short and appends verified coordinates such as `@local:2.3` when paths or shortened names collide. If a duplicate session has no verified pane, or its location is too long for a narrow layout, a PID suffix keeps it distinct. Click targets remain PID-based.
+
+Session jumps and terminal-screen status checks require verified process-tree or
+terminal ownership. When ownership cannot be established, marmonitor leaves the
+location unresolved even if exactly one pane has the same working directory.
 
 tmux badges and terminal text output can share one style via `integration.tmux.badgeStyle`.
 
@@ -324,7 +356,8 @@ marmonitor settings-init --stdout
 {
   "display": {
     "attentionLimit": 10,
-    "statuslineAttentionLimit": 5
+    "statuslineAttentionLimit": 5,
+    "statuslineLabel": "auto"
   },
   "status": {
     "stalledAfterMin": 20,

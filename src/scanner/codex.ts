@@ -7,6 +7,7 @@ import { open, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { indexCodexSessionsFromSqlite } from "./codex-sqlite.js";
+import { CODEX_VALUE_OPTIONS, getCodexProcessArguments } from "./process.js";
 
 import type { MarmonitorConfig } from "../config/index.js";
 import { resolveRuntimeDataPaths } from "../config/index.js";
@@ -358,6 +359,150 @@ export async function indexCodexSessions(
     sessions,
   });
   return sessions;
+}
+
+const CODEX_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CODEX_SESSION_ID_RE =
+  /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const CODEX_BOOLEAN_OPTIONS = new Set([
+  "--all",
+  "--include-non-interactive",
+  "--strict-config",
+  "--oss",
+  "--approve-for-me",
+  "--dangerously-bypass-approvals-and-sandbox",
+  "--dangerously-bypass-hook-trust",
+  "--worktree",
+  "--search",
+  "--no-alt-screen",
+  "--no-daemon",
+  "--full-auto",
+  "--yolo",
+]);
+
+/**
+ * Session id a Codex process names in its own command line.
+ *
+ * This is an identity, not a guess, and it outranks every heuristic. Matching
+ * by cwd and nearest start time gets this wrong in the ordinary case of a
+ * resumed thread: the process starts today while its session file is dated
+ * whenever the thread began, so a newer unrelated session in the same cwd wins
+ * the proximity sort and two processes end up on one session (#114).
+ */
+export function parseCodexSessionIdFromCmd(cmd: string | undefined): string | undefined {
+  if (!cmd) return undefined;
+  const args = getCodexProcessArguments(cmd);
+  if (!args) return undefined;
+  let resume = false;
+  let declared: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const option = arg.split("=", 1)[0];
+    if (arg === "--") return declared;
+    if (["--last", "--help", "-h", "--version", "-V"].includes(arg)) return undefined;
+    // Image options are variadic; a display string cannot prove where their values end.
+    if (option === "--image" || option === "-i") return undefined;
+    if (option === "--session-id" || option === "--session_id") {
+      const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : args[++i];
+      if (!value || !CODEX_SESSION_ID_RE.test(value)) return undefined;
+      if (declared && declared !== value.toLowerCase()) return undefined;
+      declared = value.toLowerCase();
+    } else if (CODEX_VALUE_OPTIONS.has(option)) {
+      if (!arg.includes("=")) {
+        if (args[i + 1] === undefined) return undefined;
+        i++;
+      }
+    } else if (CODEX_BOOLEAN_OPTIONS.has(arg)) {
+      // Options may appear before or after the resume subcommand.
+    } else if (arg.startsWith("-")) {
+      // Unknown options may consume a value. Do not guess a positional boundary.
+      return undefined;
+    } else if (!resume) {
+      if (arg.toLowerCase() !== "resume") return declared;
+      resume = true;
+    } else {
+      const resumed = arg.toLowerCase();
+      return CODEX_UUID_RE.test(arg) && (!declared || declared === resumed) ? resumed : undefined;
+    }
+  }
+  return declared;
+}
+
+export interface CodexSessionPick {
+  declaredSessionId: string | undefined;
+  sessions: CodexSessionMeta[];
+  claimedSessionIds: ReadonlySet<string>;
+  argvReservedSessionIds: ReadonlySet<string>;
+  cwd: string;
+  processStartedAt: number | undefined;
+  resolveBinding?: (available: CodexSessionMeta[]) => CodexSessionMeta | undefined;
+}
+
+/**
+ * Which session a Codex process owns, in order of how much the answer is
+ * actually known (#114).
+ *
+ * Binding to the wrong session is worse than not binding at all: a misbound
+ * process reports another session's tokens and jumps to its pane. So each step
+ * refuses instead of falling through to a weaker guess once the strong answer
+ * is unavailable.
+ *
+ *   declared   the id in the process's own command line — an identity
+ *   binding    what this exact PID resolved to before, from the registry
+ *   heuristic  cwd + nearest start time, the only option left
+ *
+ * Sessions already claimed this cycle, and sessions another process declared,
+ * are removed from the pool before the two weaker steps run — otherwise a guess
+ * can steal a session that someone else names outright.
+ */
+export function selectCodexSessionForProcess(pick: CodexSessionPick): CodexSessionMeta | undefined {
+  const { declaredSessionId, sessions, claimedSessionIds } = pick;
+  if (declaredSessionId) {
+    if (claimedSessionIds.has(declaredSessionId)) return undefined;
+    return sessions.find((session) => session.id === declaredSessionId);
+  }
+
+  const available = sessions.filter(
+    (session) => !claimedSessionIds.has(session.id) && !pick.argvReservedSessionIds.has(session.id),
+  );
+  const bound = pick.resolveBinding?.(available);
+  if (bound) {
+    const bornWith = sessionBornWithProcess(available, pick.cwd, pick.processStartedAt);
+    // A persisted binding can be an old heuristic guess. If this process never
+    // wrote the bound file but did create a rollout at startup, the rollout wins
+    // and the caller's upsert repairs the registry record.
+    if (
+      bornWith &&
+      bornWith.id !== bound.id &&
+      pick.processStartedAt !== undefined &&
+      (bound.lastActivityAt ?? bound.timestamp) < pick.processStartedAt - CODEX_START_SLACK_SEC
+    ) {
+      return bornWith;
+    }
+    return bound;
+  }
+  return matchCodexSession(pick.cwd, pick.processStartedAt, available);
+}
+
+const CODEX_START_SLACK_SEC = 5;
+/** Codex creates its rollout within seconds of process start. */
+const CODEX_ROLLOUT_BIRTH_WINDOW_SEC = 60;
+
+/** The one rollout in this cwd created right after the process started, if
+ * exactly one exists. Two processes starting together make it ambiguous. */
+function sessionBornWithProcess(
+  sessions: CodexSessionMeta[],
+  cwd: string,
+  processStartedAt: number | undefined,
+): CodexSessionMeta | undefined {
+  if (processStartedAt === undefined) return undefined;
+  const born = sessions.filter(
+    (session) =>
+      session.cwd === cwd &&
+      session.timestamp >= processStartedAt - CODEX_START_SLACK_SEC &&
+      session.timestamp <= processStartedAt + CODEX_ROLLOUT_BIRTH_WINDOW_SEC,
+  );
+  return born.length === 1 ? born[0] : undefined;
 }
 
 /** Match a Codex process to a session by cwd + closest timestamp */

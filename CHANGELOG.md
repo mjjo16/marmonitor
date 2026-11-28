@@ -2,6 +2,26 @@
 
 All notable changes to marmonitor are documented here.
 
+## [Unreleased]
+
+## [0.2.7] - 2026-11-28
+
+### Added
+- Configurable `display.statuslineLabel` (`auto`, `path`, `tmux`). Auto preserves unique path labels and disambiguates duplicate paths/shortened names with verified tmux coordinates or a PID fallback.
+- `marmonitor status --json` reports snapshot health and age, including a successful empty inventory when no AI sessions are running.
+
+### Fixed
+- Same-directory Claude sessions are matched without reusing a sibling's session; Claude PID metadata is checked against process start time.
+- Codex session identity is derived from the executable's actual arguments. Prompt text and helper processes no longer supply a misleading session ID.
+- Running CLI sessions remain visible when CPU or memory measurements are unavailable; missing measurements are not treated as zero or as evidence of a stalled session.
+- Pane jumps and terminal-screen checks require verified process-tree or TTY ownership instead of guessing from a matching working directory.
+- Inferred Codex activity expires and remains separate from persisted observed activity.
+- Daemon snapshots are written atomically and distinguish fresh, stale, missing, invalid, and unreadable states. A fresh empty inventory is shown as `AI:0`.
+- `clean --kill` requires explicit `--pid` targets so unmatched live CLI sessions are not treated as stale helpers.
+
+### Changed
+- `marmonitor status --json` returns an explicit error object and exit code 1 when a usable fresh snapshot is unavailable. Consumers should check the exit code and `snapshot.health` before reading `agents`.
+
 ## [0.2.6] - 2026-05-25
 
 ### Added

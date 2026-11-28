@@ -41,6 +41,7 @@ tmux에서 여러 AI 코딩 에이전트를 동시에 실행하는 건 이제 �
 
 **tmux 상태바** — 터미널 하단에 항상 표시:
 - 에이전트 수 (`Cl 12`, `Cx 2`, `Gm 1`) — 실행 중인 세션 수
+- 실행 수는 세션 파일 연결 여부와 별개입니다. 아직 메타데이터를 연결하지 못한 CLI도 포함하며, GUI 본체·서버·보조 프로세스는 제외합니다.
 - 단계 알림 (`⏳ 1`, `🤔 2`, `🔧 1`) — 주의가 필요한 세션
 - 번호 필 (`1 ⏳Cl my-project allow`, `2 •Cx api-server 6m`) — `Option+1~5`로 세션 바로 이동
 
@@ -103,6 +104,11 @@ PID
 | **Claude Code** | `~/.claude/sessions/{pid}.json` → `sessionId` | `{sessionId}.jsonl` (direct) 또는 mtime 근접도 매칭 (provisional) | `chooseStaleSessionOverride()` — `/clear` 및 stale 메타 감지 |
 | **Codex** | `cwd + processStartedAt`를 SQLite thread index와 매칭 | `pid + processStartedAt` 키의 binding registry를 통해 rollout JSONL 또는 SQLite row | binding registry TTL 기반 freshness 보정 |
 | **Gemini** | `cwd` → `~/.gemini/tmp/` 하위 project dir 탐색 | mtime 기준 최신 `chats/session-*.json` | 경량 — 프로젝트 디렉터리당 단일 활성 세션 |
+
+명령행의 대화 ID는 Codex 실행 파일의 실제 resume 인자 또는 명시적 session-ID
+옵션에서 읽습니다. 프롬프트·설정 값·자식 도구 명령에 들어 있는 UUID는 제외합니다.
+알 수 없는 옵션이나 경계가 모호한 여러 이미지 인자는 명령행 대화 ID의 근거로
+사용하지 않습니다.
 
 ### 왜 중요한가
 
@@ -221,6 +227,18 @@ marmonitor jump-back    # 마지막 점프 이전 패널로 복귀
 marmonitor help         # 모든 명령어 및 옵션
 ```
 
+`marmonitor status --json`은 snapshot이 최신이면 `agents`가 빈 배열이어도
+종료코드 0을 반환합니다. 성공 응답에는 `system`, `agents`와 함께
+`snapshot: { "health": "fresh", "ageMs": ... }`가 포함됩니다.
+최신 snapshot의 세션이 0개이면 상태바에는 `AI:0`으로 표시합니다.
+
+snapshot을 사용할 수 없으면 종료코드 1과 함께 다음과 같은 JSON을 반환합니다.
+`{ "error": "snapshot-unavailable", "snapshot": { "health": "stale", "ageMs": 20000 } }`
+다른 health 값은 `missing`, `invalid`, `unreadable`입니다. 오류 응답에는
+`agents`가 없으므로 연동 프로그램은 종료코드를 확인한 뒤 목록을 읽어야 합니다.
+snapshot health는 파일의 가용성과 최신성을 나타냅니다. 데몬 프로세스의 생존은
+별도로 확인해야 합니다.
+
 ### 활동 로그
 
 AI 세션이 실제로 수행한 작업을 추적합니다 — 파일 편집, bash 명령어, 사용 토큰:
@@ -252,7 +270,16 @@ marmonitor activity --json           # JSON 출력
 | `[Idle]` | 프로세스는 살아 있지만 최근 활동 없음 |
 | `[Stalled]` | 장기간 활동 없음 |
 | `[Dead]` | 세션 파일은 있지만 프로세스가 종료됨 |
-| `[Unmatched]` | AI 프로세스는 발견되었지만 일치하는 세션 없음 |
+| `[Unmatched]` | 실행 중인 CLI의 세션 메타데이터를 아직 연결하지 못함 (실행 수에는 포함) |
+
+자원 측정에 실패해도 확인된 CLI는 목록에 유지하고 `resourceUsageAvailable: false`로
+표시합니다. 자원 값은 화면에 `?`로 표시하며, JSON 소비자는 이 값이 false이면
+숫자 CPU·메모리 필드를 측정값으로 사용하지 않아야 합니다. CPU 측정 실패만으로
+세션이 멈췄다고 판정하지 않습니다.
+
+배치 자원 조회가 거부되면 PID별로 재측정합니다. 유효한 측정값이 없는 PID는
+대화 연결 전에 signal 0으로 확인해 `ESRCH`이면 제외하고, `EPERM`이면 생존한
+실행으로 유지합니다.
 
 ## tmux 플러그인
 
@@ -265,6 +292,12 @@ marmonitor activity --json           # JSON 출력
 `@marmonitor-*` 옵션으로 원하는 대로 바꿀 수 있습니다. 자세한 내용은 [플러그인 README](https://github.com/mjjo16/marmonitor-tmux)를 참조하세요.
 
 ### 뱃지 스타일
+
+하단바 이름은 `display.statuslineLabel`로 설정합니다. 기본 `auto`는 같은 경로나 축약 이름이 겹칠 때만 `@local:2.3` 같은 tmux 위치를 붙입니다. `path`는 기존 경로 표시, `tmux`는 확인된 tmux 위치를 사용합니다. 위치를 확인하지 못한 중복 세션은 PID로 구분합니다. 좁은 폭에서 위치가 너무 길어도 PID를 표시하며 클릭 대상은 계속 해당 CLI의 PID입니다.
+
+세션 이동과 터미널 화면 기반 상태 조회에는 PID 계보 또는 TTY 소유 근거가
+필요합니다. 소유를 확인할 수 없으면 같은 작업 경로의 pane이 하나뿐이어도
+위치를 미확정으로 처리합니다.
 
 `integration.tmux.badgeStyle`로 tmux 뱃지와 터미널 텍스트 출력의 스타일을 통일할 수 있습니다.
 
@@ -296,7 +329,8 @@ marmonitor settings-init --stdout
 {
   "display": {
     "attentionLimit": 10,
-    "statuslineAttentionLimit": 5
+    "statuslineAttentionLimit": 5,
+    "statuslineLabel": "auto"
   },
   "status": {
     "stalledAfterMin": 20,

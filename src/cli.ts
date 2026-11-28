@@ -46,7 +46,12 @@ import {
 import { TERMINAL_RESTORE_SEQUENCE, formatProcessFailure } from "./process-safety.js";
 import { detectClaudePhase, resolveClaudeSessionFile } from "./scanner/claude.js";
 import { detectCodexPhase, indexCodexSessions, matchCodexSession } from "./scanner/codex.js";
-import { isDaemonRunning, readDaemonPid, readDaemonSnapshot } from "./scanner/daemon-utils.js";
+import {
+  isDaemonRunning,
+  readDaemonPid,
+  readDaemonSnapshot,
+  readDaemonSnapshotResult,
+} from "./scanner/daemon-utils.js";
 import { parseGeminiSession, resolveGeminiChatFile } from "./scanner/gemini.js";
 import { scanAgents } from "./scanner/index.js";
 import { loadRegistryFromFile } from "./scanner/session-registry.js";
@@ -133,7 +138,7 @@ function buildHelpAppendix(): string {
     "  watch         Live full-screen monitor",
     "  dock          Persistent tmux-friendly monitor",
     "  --statusline  Status bar output for tmux",
-    "  clean         Review or kill unmatched leftovers",
+    "  clean         Review or kill unmatched CLIs by PID",
     "  debug-phase   Inspect raw phase signals for one PID",
     "  guard         Claude hook evaluator; fail-open on malformed input/errors",
     "  settings-*    Locate, inspect, or initialize settings.json",
@@ -166,7 +171,7 @@ function buildHelpAppendix(): string {
     "  [Idle]      Process alive, no recent activity",
     "  [Stalled]   No activity for extended period",
     "  [Dead]      Session file exists but process gone",
-    "  [Unmatched] AI process without matching session",
+    "  [Unmatched] Running CLI whose session metadata is not yet bound",
     "",
     "Common settings:",
     "  display.attentionLimit / display.statuslineAttentionLimit",
@@ -336,6 +341,7 @@ function buildMinimalConfigSample(): string {
       display: {
         attentionLimit: 10,
         statuslineAttentionLimit: 5,
+        statuslineLabel: "auto",
       },
       integration: {
         tmux: {
@@ -373,6 +379,7 @@ function buildAdvancedConfigSample(): string {
       display: {
         attentionLimit: 10,
         statuslineAttentionLimit: 5,
+        statuslineLabel: "auto",
       },
       integration: {
         tmux: {
@@ -506,9 +513,18 @@ function resolveAttentionLimit(
   return Math.min(Math.max(Math.floor(fallback), 1), 10);
 }
 
-function statuslineCacheFile(format: string, attentionLimit: number, width?: number): string {
+function statuslineCacheFile(
+  format: string,
+  attentionLimit: number,
+  width?: number,
+  labelMode = "auto",
+): string {
   const widthKey = width && width > 0 ? String(width) : "auto";
-  return join(tmpdir(), "marmonitor", `statusline-${format}-${attentionLimit}-${widthKey}.txt`);
+  return join(
+    tmpdir(),
+    "marmonitor",
+    `statusline-${format}-${attentionLimit}-${widthKey}-${labelMode}.txt`,
+  );
 }
 
 /** Read cached statusline. When activePanePid is provided, the cache is
@@ -519,8 +535,9 @@ async function readCachedStatusline(
   attentionLimit: number,
   width: number | undefined,
   ttlMs: number,
+  labelMode = "auto",
 ): Promise<{ content: string; panePid: number | undefined } | undefined> {
-  const path = statuslineCacheFile(format, attentionLimit, width);
+  const path = statuslineCacheFile(format, attentionLimit, width, labelMode);
   try {
     const fileStat = await stat(path);
     if (Date.now() - fileStat.mtimeMs > ttlMs) return undefined;
@@ -544,8 +561,9 @@ async function writeCachedStatusline(
   width: number | undefined,
   value: string,
   activePanePid?: number,
+  labelMode = "auto",
 ): Promise<void> {
-  const path = statuslineCacheFile(format, attentionLimit, width);
+  const path = statuslineCacheFile(format, attentionLimit, width, labelMode);
   const data = activePanePid ? `${activePanePid}\n${value}` : value;
   try {
     await mkdir(join(tmpdir(), "marmonitor"), { recursive: true });
@@ -558,19 +576,34 @@ async function writeCachedStatusline(
 const DAEMON_DIR = join(tmpdir(), "marmonitor");
 const DAEMON_PID_PATH = join(DAEMON_DIR, "daemon.pid");
 const DAEMON_SNAPSHOT_PATH = join(DAEMON_DIR, "daemon-snapshot.json");
-const DAEMON_NOT_RUNNING = "Daemon not running. Run: marmonitor start";
 
 async function getAgentsSnapshot(): Promise<AgentSession[]> {
   return (await readDaemonSnapshot(DAEMON_SNAPSHOT_PATH, 5_000)) as AgentSession[];
 }
 
-async function requireDaemonSnapshot(): Promise<AgentSession[]> {
-  const agents = await getAgentsSnapshot();
-  if (agents.length === 0) {
-    console.error(DAEMON_NOT_RUNNING);
+async function requireFreshSnapshot(jsonErrors = false) {
+  const snapshot = await readDaemonSnapshotResult(DAEMON_SNAPSHOT_PATH, 5_000);
+  if (snapshot.health !== "fresh") {
+    const detail = snapshot.health === "stale" ? ` (${Math.round(snapshot.ageMs)}ms old)` : "";
+    if (jsonErrors) {
+      console.log(
+        JSON.stringify({
+          error: "snapshot-unavailable",
+          snapshot: {
+            health: snapshot.health,
+            ...(snapshot.health === "stale" ? { ageMs: snapshot.ageMs } : {}),
+          },
+        }),
+      );
+    }
+    console.error(`Daemon snapshot ${snapshot.health}${detail}; current sessions are unavailable.`);
     process.exit(1);
   }
-  return agents;
+  return snapshot;
+}
+
+async function requireDaemonSnapshot(): Promise<AgentSession[]> {
+  return (await requireFreshSnapshot()).agents as AgentSession[];
 }
 
 async function loadSessionRegistry(): Promise<
@@ -614,6 +647,7 @@ program
           attentionLimit,
           width,
           config.performance.statuslineTtlMs,
+          config.display.statuslineLabel,
         );
         if (cached) {
           if (isTmuxBadges && cached.panePid !== undefined) {
@@ -630,11 +664,12 @@ program
             return;
           }
         }
-        const agents = await getAgentsSnapshot();
-        if (agents.length === 0) {
+        const snapshot = await readDaemonSnapshotResult(DAEMON_SNAPSHOT_PATH, 5_000);
+        if (snapshot.health !== "fresh") {
           console.log(renderUnavailableStatusline(opts.statuslineFormat));
           return;
         }
+        const agents = snapshot.agents as AgentSession[];
         // Check jump-back anchor and resolve active agent for tmux-badges
         let hasJumpAnchor = false;
         let activeAgentPid: number | undefined;
@@ -662,6 +697,7 @@ program
           config.integration.tmux.badgeStyle,
           hasJumpAnchor,
           activeAgentPid,
+          config.display.statuslineLabel,
         );
         await writeCachedStatusline(
           opts.statuslineFormat,
@@ -669,6 +705,7 @@ program
           width,
           rendered,
           activePanePid,
+          config.display.statuslineLabel,
         );
         console.log(rendered);
         return;
@@ -686,11 +723,12 @@ program
   .option("--json", "Output as JSON")
   .option("--config <path>", "Path to settings.json")
   .action(async (opts) => {
-    const agents = await requireDaemonSnapshot();
+    const snapshot = await requireFreshSnapshot(opts.json);
+    const agents = snapshot.agents as AgentSession[];
     const config = await loadConfig(resolveConfigPath(opts));
     applyTerminalStyle(config.integration.tmux.badgeStyle);
     if (opts.json) {
-      await printStatusJson(agents);
+      await printStatusJson(agents, { health: snapshot.health, ageMs: snapshot.ageMs });
     } else {
       await printStatus(agents);
 
@@ -1423,19 +1461,26 @@ function truncateForDisplay(value: string, maxLength: number): string {
 
 program
   .command("clean")
-  .description("Show or terminate unmatched processes")
+  .description("Show unmatched CLIs or terminate selected PIDs")
   .option("--config <path>", "Path to settings.json")
   .option("--json", "Output as JSON")
-  .option("--kill", "Send SIGTERM to selected unmatched processes")
+  .option("--kill", "Send SIGTERM to the unmatched PID(s) given with --pid")
   .option("--pid <pid...>", "Only include specific unmatched PID(s)")
   .action(async (opts) => {
-    const config = await loadConfig(resolveConfigPath(opts));
-    const agents = await scanAgents(config, { sessionRegistry: await loadSessionRegistry() });
     const selectedPids = Array.isArray(opts.pid)
       ? opts.pid
           .map((value: string) => Number.parseInt(value, 10))
           .filter((value: number) => !Number.isNaN(value))
       : undefined;
+    // Unmatched CLIs are live sessions awaiting metadata, so never kill them
+    // in bulk. Require the caller to name each PID explicitly.
+    if (opts.kill && (!selectedPids || selectedPids.length === 0)) {
+      console.error("--kill requires --pid <pid...>; review candidates with `marmonitor clean`.");
+      process.exitCode = 1;
+      return;
+    }
+    const config = await loadConfig(resolveConfigPath(opts));
+    const agents = await scanAgents(config, { sessionRegistry: await loadSessionRegistry() });
     const targets = selectUnmatchedTargets(agents, selectedPids);
 
     if (opts.kill) {
