@@ -12,6 +12,7 @@ import { join } from "node:path";
 import pidusage from "pidusage";
 import psList from "ps-list";
 import type { MarmonitorConfig } from "../config/index.js";
+import { upsertSessionRegistryEntry } from "../output/utils.js";
 import type { AgentSession, SessionPhase, TokenUsage } from "../types.js";
 
 // ─── Re-exports (public API) ──────────────────────────────────────
@@ -25,11 +26,19 @@ export { parseGeminiSessionContent } from "./gemini.js";
 
 import { claudeSessionRegistry, sessionEnrichmentCache } from "./cache.js";
 import {
+  type ClaudeContinuation,
+  followClaudeContinuation,
+  mergeContinuedClaudeSessions,
+} from "./claude-continuation.js";
+import {
   detectClaudePhase,
   getClaudeSessionRoots,
   matchClaudeSessionsByMtime,
   parseClaudeSession,
+  parseClaudeSessionIdFromCmd,
   parseClaudeTokens,
+  resolveClaudeDeclaredSession,
+  resolveClaudeSessionFile,
 } from "./claude.js";
 import {
   buildCodexBindingKey,
@@ -50,7 +59,9 @@ import { groupByParent } from "./group.js";
 import { perfEnd, perfStart } from "./perf.js";
 import {
   detectAgentFromProcessSignature as _detectAgent,
+  claudeProcessRole,
   detectRuntimeSource,
+  getClaudeProcessArguments,
   getProcessCwd,
   getProcessStartTime,
 } from "./process.js";
@@ -103,6 +114,93 @@ function hasResourceSample(sample: ResourceSample | undefined): sample is Resour
   );
 }
 
+/**
+ * Re-point Claude sessions whose jsonl ended in a `continued-in` record.
+ *
+ * Runs on the finished session list rather than inside the per-PID matcher:
+ * the pane and the background job each bind to their own pid.json there, and
+ * only once both are known can they be recognised as one conversation.
+ */
+async function applyClaudeContinuations(
+  sessions: AgentSession[],
+  claudePtyHostPids: ReadonlySet<number>,
+  config: MarmonitorConfig,
+): Promise<AgentSession[]> {
+  const continuations: ClaudeContinuation[] = [];
+  for (const session of sessions) {
+    if (session.agentName !== "Claude Code" || session.status === "Dead") continue;
+    if (!session.sessionId || session.cwd === "unknown") continue;
+    const filePath = await resolveClaudeSessionFile(
+      session.sessionId,
+      session.cwd,
+      session.startedAt,
+      config,
+    );
+    if (!filePath || !filePath.endsWith(`${session.sessionId}.jsonl`)) continue;
+    const target = await followClaudeContinuation(filePath);
+    if (target) continuations.push({ pid: session.pid, ...target });
+  }
+  if (continuations.length === 0) return sessions;
+
+  const merged = mergeContinuedClaudeSessions(
+    sessions,
+    continuations,
+    (session) => session.ppid !== undefined && claudePtyHostPids.has(session.ppid),
+  );
+
+  // No live process owns the target, so nothing was scanned for it. Read the
+  // conversation the pane now shows straight from its jsonl.
+  for (const continuation of merged.unowned) {
+    const index = merged.sessions.findIndex((session) => session.pid === continuation.pid);
+    const source = merged.sessions[index];
+    if (!source) continue;
+    upsertSessionRegistryEntry(claudeSessionRegistry, {
+      filePath: continuation.filePath,
+      sessionId: continuation.sessionId,
+      cwd: source.cwd,
+      firstSeenOffset: 0,
+      source: "claude",
+      binding: "direct",
+    });
+    const tokenData = await parseClaudeTokens(
+      continuation.sessionId,
+      source.cwd,
+      undefined,
+      config,
+    );
+    const phaseResult = await detectClaudePhase(
+      continuation.sessionId,
+      source.cwd,
+      undefined,
+      config,
+    );
+    const observedActivityAt = phaseResult.lastActivityAt ?? source.observedActivityAt;
+    const statusBaseAt = observedActivityAt ?? phaseResult.lastResponseAt ?? source.startedAt;
+    merged.sessions[index] = {
+      ...source,
+      sessionId: continuation.sessionId,
+      continuedFromSessionId: source.sessionId,
+      tokenUsage: tokenData.tokenUsage,
+      model: tokenData.model ?? source.model,
+      sessionMatched: true,
+      phase: phaseResult.phase,
+      lastResponseAt: phaseResult.lastResponseAt,
+      lastActivityAt: observedActivityAt,
+      observedActivityAt,
+      status: determineStatus(
+        source.resourceUsageAvailable === false ? Number.NaN : source.cpuPercent,
+        statusBaseAt ? Date.now() / 1000 - statusBaseAt : undefined,
+        true,
+        phaseResult.phase,
+        config,
+        source.agentName,
+      ),
+    };
+  }
+
+  return merged.sessions;
+}
+
 /** Scan for all running AI agent sessions */
 export async function scanAgents(
   config: MarmonitorConfig,
@@ -140,7 +238,14 @@ export async function scanAgents(
 
   // Filter to agent processes
   let agentProcesses: Array<{ proc: (typeof processes)[0]; agentName: string }> = [];
+  // Pty hosts are not sessions, but being the parent of one is what marks a
+  // Claude process as a background job rather than a pane of its own.
+  const claudePtyHostPids = new Set<number>();
   for (const proc of processes) {
+    const claudeArgs = proc.cmd ? getClaudeProcessArguments(proc.cmd) : undefined;
+    if (claudeArgs && claudeProcessRole(claudeArgs) === "pty-host") {
+      claudePtyHostPids.add(proc.pid);
+    }
     const agentName = _detectAgent(proc, config);
     if (!agentName) continue;
     if (seenPids.has(proc.pid)) continue;
@@ -282,12 +387,27 @@ export async function scanAgents(
     liveClaudePidCountByCwd.set(meta.cwd, (liveClaudePidCountByCwd.get(meta.cwd) ?? 0) + 1);
   }
 
+  // A session id declared in argv stands in for a missing pid.json. Reserve it
+  // before the heuristic batch so a sibling in the same cwd cannot be handed
+  // the declaring process's jsonl.
+  const claudeArgvSessionIdByPid = new Map<number, string>();
+  if (isFullEnrichment) {
+    const legacyFilePids = new Set(
+      claudeProcessMeta.filter((meta) => meta.hasLegacySessionFile).map((meta) => meta.pid),
+    );
+    for (const { proc, agentName } of agentProcesses) {
+      if (agentName !== "Claude Code" || legacyFilePids.has(proc.pid)) continue;
+      const declaredId = parseClaudeSessionIdFromCmd(proc.cmd);
+      if (declaredId) claudeArgvSessionIdByPid.set(proc.pid, declaredId);
+    }
+  }
+
   const claudeMtimeRequests = claudeProcessMeta
     .filter((meta) => !meta.hasLegacySessionFile)
     .flatMap((meta) => (isBatchableClaudeMtimeRequest(meta) ? [meta] : []));
   const claudeMtimeMatches = await matchClaudeSessionsByMtime(claudeMtimeRequests, config, {
     liveClaudePidCountByCwd,
-    reservedSessionIds: claudeLegacySessionIds,
+    reservedSessionIds: new Set([...claudeLegacySessionIds, ...claudeArgvSessionIdByPid.values()]),
   });
   const claudeMtimePidSet = new Set(claudeMtimeRequests.map((request) => request.pid));
 
@@ -308,6 +428,7 @@ export async function scanAgents(
   );
   const reservedClaudeSessionIds = new Set([
     ...claudeLegacySessionIds,
+    ...claudeArgvSessionIdByPid.values(),
     ...[...claudeMtimeMatches.values()].map((match) => match.sessionId),
   ]);
 
@@ -410,16 +531,23 @@ export async function scanAgents(
       // them. parseClaudeSession adds to the Set itself is not enough —
       // a race window between read & add would still let two PIDs win the
       // same sessionId; the mutex closes that window.
+      const declaredSessionId = claudeArgvSessionIdByPid.get(proc.pid);
       const claudeData = await withClaudeMatchLock(async () => {
-        const result = await parseClaudeSession(
-          proc.pid,
-          processCwd,
-          processStartTime,
-          config,
-          cycleClaimedClaudeSessionIds,
-          preselectedMtimeMatch,
-          reservedClaudeSessionIds,
-        );
+        const declared =
+          declaredSessionId && !cycleClaimedClaudeSessionIds.has(declaredSessionId)
+            ? await resolveClaudeDeclaredSession(declaredSessionId, processCwd, config)
+            : undefined;
+        const result =
+          declared ??
+          (await parseClaudeSession(
+            proc.pid,
+            processCwd,
+            processStartTime,
+            config,
+            cycleClaimedClaudeSessionIds,
+            preselectedMtimeMatch,
+            reservedClaudeSessionIds,
+          ));
         if (result.sessionId) cycleClaimedClaudeSessionIds.add(result.sessionId);
         return result;
       });
@@ -698,8 +826,9 @@ export async function scanAgents(
     }
   }
 
-  // 6. Group by parent, then sort by config
-  const grouped = groupByParent(sessions);
+  // 6. Follow `continued-in` handoffs, then group by parent and sort by config
+  const continuedSessions = await applyClaudeContinuations(sessions, claudePtyHostPids, config);
+  const grouped = groupByParent(continuedSessions);
 
   const sortKey = config.display.sortBy;
   grouped.sort((a, b) => {

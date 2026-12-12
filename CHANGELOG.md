@@ -4,6 +4,11 @@ All notable changes to marmonitor are documented here.
 
 ## [Unreleased]
 
+### Fixed
+- Claude Code conversations that moved to a background session are tracked again. A pane whose jsonl ends in a `continued-in` record now shows the session it handed off to (id, tokens, phase, status) with the background process as its worker, instead of the abandoned session.
+- `claude daemon run`, `--bg-pty-host` and `--bg-spare` processes are no longer counted as sessions, so background sessions stop collapsing into one `Unmatched` row under the daemon.
+- A Claude process launched with `--session-id` binds to that session when it has no pid.json.
+
 ## [0.2.7] - 2026-11-28
 
 ### Added

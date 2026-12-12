@@ -43,6 +43,8 @@ export interface AgentSession {
   startedAt?: number; // epoch seconds
   processStartedAt?: number; // epoch seconds — OS process start time
   sessionId?: string;
+  /** The pid.json session this process handed off from via a `continued-in` record. */
+  continuedFromSessionId?: string;
   lastActivity?: string;
   tokenUsage?: TokenUsage;
   model?: string;
