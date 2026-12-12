@@ -264,6 +264,32 @@ function codexProcessRole(args: string[]): CodexProcessRole {
     : "session";
 }
 
+export type ClaudeProcessRole = "session" | "daemon" | "pty-host" | "spare";
+
+/**
+ * Claude Code's background-session runtime starts the same binary in three
+ * non-conversation roles: a supervisor (`daemon run`), one pty host per
+ * background session (`--bg-pty-host <sock> <cols> <rows> -- claude ...`) and
+ * a pre-warmed spare (`--bg-spare`). Only the process a pty host launches after
+ * `--` owns a conversation; counting the others folds that process under the
+ * supervisor as a worker and hides the session. The role is always the first
+ * argument, so a prompt mentioning these words later cannot change it.
+ */
+export function claudeProcessRole(args: string[]): ClaudeProcessRole {
+  switch (args[0]) {
+    case "daemon":
+      return "daemon";
+    case "--bg-pty-host":
+    case "bg-pty-host":
+      return "pty-host";
+    case "--bg-spare":
+    case "bg-spare":
+      return "spare";
+    default:
+      return "session";
+  }
+}
+
 const NODE_ENTRY_POINTS: Record<string, RegExp> = {
   "Claude Code": /[/\\]@anthropic-ai[/\\]claude-code[/\\]cli\.js$/i,
   Codex: /[/\\]@openai[/\\]codex[/\\]bin[/\\]codex\.js$/i,
@@ -299,6 +325,20 @@ export function getCodexProcessArguments(command: string): string[] | undefined 
     script &&
     (script.executable.split(/[/\\]/).pop()?.toLowerCase() === "codex" ||
       NODE_ENTRY_POINTS.Codex.test(script.executable))
+  )
+    return script.args;
+  return undefined;
+}
+
+/** Arguments belonging to a native Claude Code executable or supported Node entry point. */
+export function getClaudeProcessArguments(command: string): string[] | undefined {
+  const native = commandExecutable(command, "claude");
+  if (native) return native.args;
+  const script = nodeEntryPoint(command);
+  if (
+    script &&
+    (script.executable.split(/[/\\]/).pop()?.toLowerCase() === "claude" ||
+      NODE_ENTRY_POINTS["Claude Code"].test(script.executable))
   )
     return script.args;
   return undefined;
@@ -340,6 +380,9 @@ export function detectAgentFromProcessSignature(
       // Linux Electron may advertise /proc/self/exe instead of its app path.
       if (agentName === "Codex" && entry) {
         if (codexProcessRole(entry.args) !== "session") return null;
+      }
+      if (agentName === "Claude Code" && entry) {
+        if (claudeProcessRole(entry.args) !== "session") return null;
       }
       return agentName;
     }

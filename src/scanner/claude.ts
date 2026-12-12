@@ -31,6 +31,7 @@ import {
   claudeTokenCache,
 } from "./cache.js";
 import type { PhaseResult } from "./cache.js";
+import { claudeProcessRole, getClaudeProcessArguments } from "./process.js";
 
 async function listClaudeSessionCandidates(
   projectDirName: string,
@@ -1048,6 +1049,73 @@ export async function matchClaudeSessionByMtime(
     result.model = tokenData.model;
 
     return result;
+  } catch {
+    return undefined;
+  }
+}
+
+const CLAUDE_SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The session id a Claude process was launched with (`--session-id <uuid>`).
+ *
+ * Background sessions are started as `claude --session-id <new> --fork-session
+ * --resume <old jsonl>`: the new jsonl opens with the forked history, so its
+ * first timestamps sit days before the process start and the mtime heuristic
+ * cannot place it. The argument names the file outright.
+ *
+ * It describes the launch only — /clear moves the process to another session
+ * without touching argv — so an owned pid.json always outranks it.
+ */
+export function parseClaudeSessionIdFromCmd(cmd: string | undefined): string | undefined {
+  if (!cmd) return undefined;
+  const args = getClaudeProcessArguments(cmd);
+  if (!args || claudeProcessRole(args) !== "session") return undefined;
+  let declared: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") break;
+    if (arg !== "--session-id" && !arg.startsWith("--session-id=")) continue;
+    const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : args[++i];
+    if (!value || !CLAUDE_SESSION_ID_RE.test(value)) return undefined;
+    // Two different ids is a display string we cannot read, not a choice to make.
+    if (declared && declared !== value.toLowerCase()) return undefined;
+    declared = value.toLowerCase();
+  }
+  return declared;
+}
+
+/**
+ * Bind a process to the session it declared in argv. Returns undefined when
+ * that session has no jsonl yet, so the caller does not report a match it
+ * cannot read anything from.
+ */
+export async function resolveClaudeDeclaredSession(
+  sessionId: string,
+  cwd: string | undefined,
+  config?: MarmonitorConfig,
+): Promise<Partial<AgentSession> | undefined> {
+  const filePath = await resolveClaudeSessionFile(sessionId, cwd ?? "unknown", undefined, config);
+  if (!filePath || !isDirectSessionFile(filePath, sessionId)) return undefined;
+
+  try {
+    const fileStat = await stat(filePath);
+    const meta = await readJsonlSessionMeta(filePath);
+    const sessionCwd = meta?.cwd ?? cwd;
+    const startedAtMs = meta?.timestamp ? new Date(meta.timestamp).getTime() : Number.NaN;
+    const startedAt = Number.isFinite(startedAtMs) ? startedAtMs / 1000 : undefined;
+    const tokenData = sessionCwd
+      ? await parseClaudeTokens(sessionId, sessionCwd, startedAt, config)
+      : {};
+    return {
+      cwd: sessionCwd,
+      sessionId,
+      startedAt,
+      lastActivityAt: fileStat.mtimeMs / 1000,
+      sessionMatched: true,
+      tokenUsage: tokenData.tokenUsage,
+      model: tokenData.model,
+    };
   } catch {
     return undefined;
   }
