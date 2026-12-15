@@ -262,6 +262,13 @@ snapshot을 사용할 수 없으면 종료코드 1과 함께 다음과 같은 JS
 snapshot health는 파일의 가용성과 최신성을 나타냅니다. 데몬 프로세스의 생존은
 별도로 확인해야 합니다.
 
+대화가 Claude Code 백그라운드 작업으로 도는 세션에는 `background` 객체(`jobId`,
+`state`, `detail`, `pending`, `quietSince`, `staleCandidate`)가 붙습니다. 값은
+`~/.claude/jobs/<id8>/state.json`에서 읽습니다. 작업이 done이고 진행 중·대기 중인
+일이 없으며 `status.backgroundStaleAfterHours`(기본 24, `0`이면 끔) 동안 조용하면
+`staleCandidate`가 true입니다. `marmonitor status`에는 세션 아래
+`bg … · close candidate` 줄로 보입니다. marmonitor는 세션을 직접 종료하지 않습니다.
+
 ### 활동 로그
 
 AI 세션이 실제로 수행한 작업을 추적합니다 — 파일 편집, bash 명령어, 사용 토큰:
@@ -357,6 +364,7 @@ marmonitor settings-init --stdout
   },
   "status": {
     "stalledAfterMin": 20,
+    "backgroundStaleAfterHours": 24,
     "phaseDecay": {
       "thinking": 20,
       "tool": 30,

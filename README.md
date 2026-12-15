@@ -263,6 +263,14 @@ omit `agents`; integrations should check the exit code before reading the invent
 Snapshot health describes file availability and freshness. Daemon process health
 requires a separate check.
 
+A Claude Code session whose conversation runs as a background job carries a
+`background` object (`jobId`, `state`, `detail`, `pending`, `quietSince`,
+`staleCandidate`) read from `~/.claude/jobs/<id8>/state.json`. `staleCandidate`
+is true when the job is done, has nothing in flight or queued, and has been
+quiet for `status.backgroundStaleAfterHours` (default 24, `0` turns it off).
+`marmonitor status` shows it as a `bg … · close candidate` line under the
+session. marmonitor never closes sessions itself.
+
 ### Activity log
 
 Track what your AI sessions actually did — file edits, bash commands, tokens used:
@@ -384,6 +392,7 @@ marmonitor settings-init --stdout
   },
   "status": {
     "stalledAfterMin": 20,
+    "backgroundStaleAfterHours": 24,
     "phaseDecay": {
       "thinking": 20,
       "tool": 30,
