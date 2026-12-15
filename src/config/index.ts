@@ -18,6 +18,8 @@ export interface MarmonitorConfig {
   status: {
     activeCpuThreshold: number; // CPU% above this = Active
     stalledAfterMin: number; // minutes idle before Stalled
+    /** Hours a done Claude background job stays quiet before it is a close candidate. 0 = off */
+    backgroundStaleAfterHours: number;
     minMemoryMb: number; // skip processes below this (spawners/wrappers)
     phaseDecay: {
       thinking: number;
@@ -116,6 +118,7 @@ const DEFAULTS: MarmonitorConfig = {
   status: {
     activeCpuThreshold: 0.5,
     stalledAfterMin: 30,
+    backgroundStaleAfterHours: 24,
     minMemoryMb: 5,
     phaseDecay: {
       thinking: 20,

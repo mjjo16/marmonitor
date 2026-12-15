@@ -29,6 +29,23 @@ export interface WorkerProcess {
   status: SessionStatus;
 }
 
+/** Claude Code background job behind a session (`~/.claude/jobs/<id8>/state.json`). */
+export interface BackgroundJobInfo {
+  jobId: string;
+  /** As the daemon reports it: "working", "done", or a value marmonitor does not know. */
+  state: string;
+  /** The job's own one-line summary of what it last did. */
+  detail?: string;
+  tempo?: string;
+  /** In-flight tasks plus queued messages. */
+  pending: number;
+  pendingKinds?: string[];
+  /** Epoch seconds since which a done job has been quiet. */
+  quietSince?: number;
+  /** Done, owes nothing, and quiet past `status.backgroundStaleAfterHours`. Never closed automatically. */
+  staleCandidate: boolean;
+}
+
 /** Detected AI agent session */
 export interface AgentSession {
   agentName: string;
@@ -45,6 +62,8 @@ export interface AgentSession {
   sessionId?: string;
   /** The pid.json session this process handed off from via a `continued-in` record. */
   continuedFromSessionId?: string;
+  /** Present when the conversation runs as a Claude Code background job. */
+  background?: BackgroundJobInfo;
   lastActivity?: string;
   tokenUsage?: TokenUsage;
   model?: string;

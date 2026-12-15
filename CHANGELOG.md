@@ -4,7 +4,13 @@ All notable changes to marmonitor are documented here.
 
 ## [Unreleased]
 
+### Added
+- Claude Code background sessions show their job state. A session whose conversation runs as a background job gets a `bg <job> · done · quiet 3d · <summary>` line in `marmonitor status` and a `background` object in `status --json` (`jobId`, `state`, `detail`, `pending`, `quietSince`, `staleCandidate`), read from `~/.claude/jobs/<id8>/state.json`.
+- Close candidates: a background job that is done, owes nothing (no in-flight task such as a `session_cron`, no queued message) and has been quiet for `status.backgroundStaleAfterHours` (default 24, `0` turns it off) is marked `staleCandidate` and counted in the `status` header. marmonitor never closes it.
+
 ### Fixed
+- A background job that took over a pre-warmed `--bg-spare` process is counted as a session again, and the renamed `claude bg-pty-host … -- /path/claude …` host is recognised, so the job folds into the pane it continued from.
+- A thinking/tool phase left in a background job's jsonl no longer outlives the job reaching `done` after that write.
 - Claude Code conversations that moved to a background session are tracked again. A pane whose jsonl ends in a `continued-in` record now shows the session it handed off to (id, tokens, phase, status) with the background process as its worker, instead of the abandoned session.
 - `claude daemon run`, `--bg-pty-host` and `--bg-spare` processes are no longer counted as sessions, so background sessions stop collapsing into one `Unmatched` row under the daemon.
 - A Claude process launched with `--session-id` binds to that session when it has no pid.json.

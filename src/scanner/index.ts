@@ -30,6 +30,7 @@ import {
   followClaudeContinuation,
   mergeContinuedClaudeSessions,
 } from "./claude-continuation.js";
+import { applyClaudeBackgroundJobs, isClaimedClaudeSpare } from "./claude-jobs.js";
 import {
   detectClaudePhase,
   getClaudeSessionRoots,
@@ -241,12 +242,17 @@ export async function scanAgents(
   // Pty hosts are not sessions, but being the parent of one is what marks a
   // Claude process as a background job rather than a pane of its own.
   const claudePtyHostPids = new Set<number>();
+  const claudeSessionRoots = getClaudeSessionRoots(config);
   for (const proc of processes) {
     const claudeArgs = proc.cmd ? getClaudeProcessArguments(proc.cmd) : undefined;
-    if (claudeArgs && claudeProcessRole(claudeArgs) === "pty-host") {
+    const claudeRole = claudeArgs ? claudeProcessRole(claudeArgs) : undefined;
+    if (claudeRole === "pty-host") {
       claudePtyHostPids.add(proc.pid);
     }
-    const agentName = _detectAgent(proc, config);
+    const agentName =
+      claudeRole === "spare" && isClaimedClaudeSpare(proc.pid, claudeSessionRoots)
+        ? "Claude Code"
+        : _detectAgent(proc, config);
     if (!agentName) continue;
     if (seenPids.has(proc.pid)) continue;
     seenPids.add(proc.pid);
@@ -330,7 +336,6 @@ export async function scanAgents(
     return next;
   };
 
-  const claudeSessionRoots = getClaudeSessionRoots(config);
   const claudeLegacySessionIds = new Set<string>();
   if (isFullEnrichment) {
     const legacySessionIds = await promiseAllLimited(
@@ -826,9 +831,14 @@ export async function scanAgents(
     }
   }
 
-  // 6. Follow `continued-in` handoffs, then group by parent and sort by config
+  // 6. Follow `continued-in` handoffs, mark background jobs, then group by parent and sort by config
   const continuedSessions = await applyClaudeContinuations(sessions, claudePtyHostPids, config);
-  const grouped = groupByParent(continuedSessions);
+  const jobSessions = await applyClaudeBackgroundJobs(
+    continuedSessions,
+    claudeSessionRoots,
+    config.status.backgroundStaleAfterHours,
+  );
+  const grouped = groupByParent(jobSessions);
 
   const sortKey = config.display.sortBy;
   grouped.sort((a, b) => {
