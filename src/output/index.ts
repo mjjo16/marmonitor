@@ -5,6 +5,7 @@ import type { TmuxJumpResult } from "../tmux/index.js";
 import { resolveAgentTmuxTargets } from "../tmux/index.js";
 import type {
   AgentSession,
+  BackgroundJobInfo,
   SessionPhase,
   StatuslineLabelMode,
   SystemInfo,
@@ -97,12 +98,42 @@ function formatTokensCompact(n: number): string {
   return String(n);
 }
 
-function formatElapsedCompactTable(epochSec: number): string {
-  const sec = Math.floor(Date.now() / 1000 - epochSec);
+function formatElapsedCompactTable(epochSec: number, nowSec = Date.now() / 1000): string {
+  const sec = Math.floor(nowSec - epochSec);
   if (sec < 60) return `${sec}s`;
   if (sec < 3600) return `${Math.floor(sec / 60)}m`;
   if (sec < 86400) return `${Math.floor(sec / 3600)}h`;
   return `${Math.floor(sec / 86400)}d`;
+}
+
+const BACKGROUND_DETAIL_CHARS = 60;
+
+/**
+ * One line describing a Claude background job, shown under its session row:
+ * `bg 2d812f02 · done · quiet 3d · close candidate · <what it last did>`.
+ */
+export function formatBackgroundJobLine(
+  job: BackgroundJobInfo,
+  nowSec = Date.now() / 1000,
+): string {
+  const parts = [`bg ${job.jobId}`, job.state];
+  if (job.quietSince !== undefined) {
+    parts.push(`quiet ${formatElapsedCompactTable(job.quietSince, nowSec)}`);
+  }
+  if (job.pending > 0) {
+    const kinds = job.pendingKinds?.length ? ` (${job.pendingKinds.join(", ")})` : "";
+    parts.push(`${job.pending} pending${kinds}`);
+  }
+  if (job.staleCandidate) parts.push("close candidate");
+  if (job.detail) {
+    const detail = [...job.detail];
+    parts.push(
+      detail.length > BACKGROUND_DETAIL_CHARS
+        ? `${detail.slice(0, BACKGROUND_DETAIL_CHARS - 1).join("")}…`
+        : job.detail,
+    );
+  }
+  return parts.join(" · ");
 }
 
 /** Agent name with distinct color */
@@ -224,7 +255,11 @@ export async function printStatus(agents: AgentSession[]): Promise<void> {
   }
 
   if (running.length > 0) {
-    console.log(`AI Sessions (${running.length} running, ${unmatched.length} unmatched):\n`);
+    const closeCandidates = alive.filter((a) => a.background?.staleCandidate).length;
+    const candidates = closeCandidates > 0 ? `, ${closeCandidates} close candidate` : "";
+    console.log(
+      `AI Sessions (${running.length} running, ${unmatched.length} unmatched${candidates}):\n`,
+    );
   }
   if (alive.length > 0) {
     // Column widths — fixed-width columns first, variable-width last
@@ -309,6 +344,13 @@ export async function printStatus(agents: AgentSession[]): Promise<void> {
         chalk.dim(branchStr),
       ].join(" ");
       console.log(`  ${line}`);
+
+      if (a.background) {
+        const bgLine = `${" ".repeat(W.status)} ${formatBackgroundJobLine(a.background)}`;
+        console.log(
+          a.background.staleCandidate ? chalk.yellow(`  ${bgLine}`) : chalk.dim(`  ${bgLine}`),
+        );
+      }
 
       if (a.workers && a.workers.length > 0) {
         for (const w of a.workers) {

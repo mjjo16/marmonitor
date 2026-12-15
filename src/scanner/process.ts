@@ -134,7 +134,14 @@ function commandExecutable(
   if (!match) return undefined;
   const executable = match[1] ?? match[2] ?? match[3];
   // Do not extend an unquoted executable into subsequent command arguments.
-  if (!match[1] && !match[2] && /\s[-/]|\s[^\s]*=/.test(executable)) return undefined;
+  if (!match[1] && !match[2] && /\s[-/]|\s[^\s]*=/.test(executable)) {
+    // The lazy path prefix ran on to a later `/<name>` argument, as in Claude's
+    // renamed `claude bg-pty-host … -- /path/to/claude --bg-spare …`. A bare
+    // first word that is the name itself is still the executable.
+    const first = command.trim().split(/\s/, 1)[0];
+    if (first.toLowerCase() !== name.toLowerCase()) return undefined;
+    return { executable: first, args: commandWords(command.trim().slice(first.length)) };
+  }
   return {
     executable,
     args: commandWords(command.trim().slice(match[0].length)),
