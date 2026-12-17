@@ -9,6 +9,8 @@ All notable changes to marmonitor are documented here.
 - Close candidates: a background job that is done, owes nothing (no in-flight task such as a `session_cron`, no queued message) and has been quiet for `status.backgroundStaleAfterHours` (default 24, `0` turns it off) is marked `staleCandidate` and counted in the `status` header. marmonitor never closes it.
 
 ### Fixed
+- A Codex CLI that switches threads inside itself (`/resume`, `/new`) is followed to the thread it now writes, instead of staying on the one it was first bound to for the life of the process. The switch is followed only when no other Codex CLI runs in the same directory, and never onto a thread another live process holds or an exited one last wrote.
+- A Codex CLI is no longer bound to `codex exec` or Codex desktop app threads in the same directory; each thread's `originator` must match the kind of process.
 - A background job that took over a pre-warmed `--bg-spare` process is counted as a session again, and the renamed `claude bg-pty-host … -- /path/claude …` host is recognised, so the job folds into the pane it continued from.
 - A thinking/tool phase left in a background job's jsonl no longer outlives the job reaching `done` after that write.
 - Claude Code conversations that moved to a background session are tracked again. A pane whose jsonl ends in a `continued-in` record now shows the session it handed off to (id, tokens, phase, status) with the background process as its worker, instead of the abandoned session.

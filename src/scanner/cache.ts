@@ -90,6 +90,8 @@ export interface CodexSessionMeta {
     total_tokens: number;
   };
   model?: string;
+  /** Which client wrote the thread: "codex-tui", "codex_exec", "Codex Desktop", … */
+  originator?: string;
 }
 
 // ─── Cache Instances ───────────────────────────────────────────────
