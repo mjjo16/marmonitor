@@ -45,6 +45,27 @@ export function selectCodexBindingSession(
   return matched;
 }
 
+/**
+ * Whether a process other than `ownKey` holds the thread.
+ *
+ * A live process bound to it holds it. A process that has exited still holds
+ * a thread last written before it exited: that write was its own, as when a
+ * second CLI in the same cwd ran briefly and quit. A write after it exited
+ * came from someone resuming the thread, so the thread is free again.
+ */
+export function isCodexThreadHeldElsewhere(
+  registry: CodexBindingRegistry,
+  ownKey: string,
+  session: CodexSessionMeta,
+): boolean {
+  const writtenAt = session.lastActivityAt ?? session.timestamp;
+  for (const [key, record] of registry) {
+    if (key === ownKey || record.threadId !== session.id) continue;
+    if (record.deadAt === undefined || writtenAt <= record.deadAt) return true;
+  }
+  return false;
+}
+
 export function upsertCodexBindingRecord(
   registry: CodexBindingRegistry,
   params: {

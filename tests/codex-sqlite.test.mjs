@@ -96,6 +96,46 @@ describe("codex sqlite indexing", () => {
     }
   });
 
+  it("reads originator where the column exists", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "marmonitor-codex-sqlite-"));
+    const dbPath = join(dir, "state.sqlite");
+    try {
+      execSync(`sqlite3 "${dbPath}" "
+        CREATE TABLE threads (
+          id TEXT PRIMARY KEY,
+          rollout_path TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          cwd TEXT NOT NULL,
+          tokens_used INTEGER NOT NULL DEFAULT 0,
+          archived INTEGER NOT NULL DEFAULT 0,
+          model TEXT,
+          originator TEXT
+        );
+        INSERT INTO threads (id, rollout_path, created_at, updated_at, cwd, originator)
+        VALUES ('tui', '/tmp/tui.jsonl', 1774000000, 1775000000, '/test', 'codex-tui');
+        INSERT INTO threads (id, rollout_path, created_at, updated_at, cwd, originator)
+        VALUES ('legacy', '/tmp/legacy.jsonl', 1774000000, 1774000001, '/test', NULL);
+      "`);
+
+      const sessions = await indexCodexSessionsFromSqlite(dbPath);
+      assert.deepEqual(
+        sessions.map((session) => [session.id, session.originator]),
+        [
+          ["tui", "codex-tui"],
+          ["legacy", undefined],
+        ],
+      );
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
+
+  it("leaves originator out of the query for older databases", () => {
+    assert.match(buildCodexThreadsQuery(), /created_at, originator FROM/);
+    assert.doesNotMatch(buildCodexThreadsQuery({ withOriginator: false }), /originator/);
+  });
+
   it("builds a query with updated_at gating and cwd exceptions", () => {
     const query = buildCodexThreadsQuery({
       recentUpdatedAfter: 1775000000,

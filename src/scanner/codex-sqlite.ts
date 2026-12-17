@@ -13,6 +13,8 @@ const execFileAsync = promisify(execFile);
 export interface CodexSqliteIndexOptions {
   recentUpdatedAfter?: number;
   includeCwds?: string[];
+  /** Older state databases have no `originator` column. */
+  withOriginator?: boolean;
 }
 
 function escapeSqlString(value: string): string {
@@ -35,12 +37,23 @@ export function buildCodexThreadsQuery(options: CodexSqliteIndexOptions = {}): s
     filters.push(`cwd IN (${inClause})`);
   }
 
+  const originator = options.withOriginator === false ? "" : ", originator";
   return [
-    "SELECT id, cwd, rollout_path, tokens_used, model, updated_at, created_at",
+    `SELECT id, cwd, rollout_path, tokens_used, model, updated_at, created_at${originator}`,
     "FROM threads",
     `WHERE ${filters.join(" AND ")}`,
     "ORDER BY updated_at DESC;",
   ].join(" ");
+}
+
+async function queryThreads(dbPath: string, options: CodexSqliteIndexOptions): Promise<string> {
+  const { stdout } = await execFileAsync("sqlite3", [
+    dbPath,
+    "-separator",
+    "\t",
+    buildCodexThreadsQuery(options),
+  ]);
+  return stdout;
 }
 
 /**
@@ -52,14 +65,20 @@ export async function indexCodexSessionsFromSqlite(
   options: CodexSqliteIndexOptions = {},
 ): Promise<CodexSessionMeta[]> {
   try {
-    const query = buildCodexThreadsQuery(options);
-    const { stdout } = await execFileAsync("sqlite3", [dbPath, "-separator", "\t", query]);
+    let stdout: string;
+    try {
+      stdout = await queryThreads(dbPath, options);
+    } catch (error) {
+      if (options.withOriginator === false) throw error;
+      stdout = await queryThreads(dbPath, { ...options, withOriginator: false });
+    }
 
     const lines = stdout.trim().split("\n").filter(Boolean);
     const sessions: CodexSessionMeta[] = [];
 
     for (const line of lines) {
-      const [id, cwd, rolloutPath, tokensUsed, model, updatedAt, createdAt] = line.split("\t");
+      const [id, cwd, rolloutPath, tokensUsed, model, updatedAt, createdAt, originator] =
+        line.split("\t");
       if (!id || !cwd) continue;
 
       sessions.push({
@@ -77,6 +96,7 @@ export async function indexCodexSessionsFromSqlite(
             }
           : undefined,
         model: model || undefined,
+        originator: originator || undefined,
       });
     }
 

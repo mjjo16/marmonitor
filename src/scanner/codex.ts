@@ -69,6 +69,7 @@ function mergeCodexIndexedSessions(
           ? session.totalTokenUsage
           : existing.totalTokenUsage,
       model: session.model ?? existing.model,
+      originator: session.originator ?? existing.originator,
     });
   }
 
@@ -297,6 +298,9 @@ export async function indexCodexSessions(
                   meta.id = entry.payload?.id;
                   meta.cwd = entry.payload?.cwd;
                   meta.model = entry.payload?.model_provider;
+                  if (typeof entry.payload?.originator === "string") {
+                    meta.originator = entry.payload.originator;
+                  }
                   if (entry.payload?.timestamp) {
                     meta.timestamp = new Date(entry.payload.timestamp).getTime() / 1000;
                   }
@@ -326,6 +330,7 @@ export async function indexCodexSessions(
                 lastActivityAt: fileStat.mtimeMs / 1000,
                 totalTokenUsage: lastTokenCount,
                 model: meta.model,
+                originator: meta.originator,
                 mtimeMs: fileStat.mtimeMs,
                 size: fileStat.size,
               } as CodexSessionMeta & { mtimeMs: number; size: number };
@@ -428,6 +433,56 @@ export function parseCodexSessionIdFromCmd(cmd: string | undefined): string | un
   return declared;
 }
 
+/** Subcommands that run no conversation of their own. */
+const CODEX_NON_SESSION_SUBCOMMANDS = new Set([
+  "app-server",
+  "mcp-server",
+  "mcp",
+  "login",
+  "logout",
+  "apply",
+  "a",
+  "cloud",
+  "sandbox",
+  "debug",
+  "completion",
+  "features",
+  "help",
+  "review",
+]);
+
+/**
+ * The `originator` a Codex process writes on the threads it runs.
+ *
+ * The interactive CLI writes "codex-tui" and `codex exec` writes "codex_exec";
+ * the desktop app and IDE extensions run their threads in a shared app-server,
+ * not in a process marmonitor binds. Undefined means unknown, and then any
+ * thread is eligible as before.
+ */
+export function codexProcessOriginator(cmd: string | undefined): string | undefined {
+  if (!cmd) return undefined;
+  const args = getCodexProcessArguments(cmd);
+  if (!args) return undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    const option = arg.split("=", 1)[0];
+    if (arg === "--") return undefined;
+    if (CODEX_VALUE_OPTIONS.has(option)) {
+      if (!arg.includes("=")) i++;
+      continue;
+    }
+    if (CODEX_BOOLEAN_OPTIONS.has(arg)) continue;
+    // Unknown options may consume a value. Do not guess a positional boundary.
+    if (arg.startsWith("-")) return undefined;
+    const subcommand = arg.toLowerCase();
+    if (subcommand === "exec" || subcommand === "e") return "codex_exec";
+    if (CODEX_NON_SESSION_SUBCOMMANDS.has(subcommand)) return undefined;
+    // `resume`, `fork`, or a prompt: the interactive CLI.
+    return "codex-tui";
+  }
+  return "codex-tui";
+}
+
 export interface CodexSessionPick {
   declaredSessionId: string | undefined;
   sessions: CodexSessionMeta[];
@@ -436,6 +491,51 @@ export interface CodexSessionPick {
   cwd: string;
   processStartedAt: number | undefined;
   resolveBinding?: (available: CodexSessionMeta[]) => CodexSessionMeta | undefined;
+  /** From codexProcessOriginator: only threads this kind of process writes are eligible. */
+  originator?: string;
+  /**
+   * No other process of the same originator runs in this cwd, so a thread in
+   * it written since this process started can only be this process's.
+   */
+  soleInCwd?: boolean;
+  /** Whether another process holds the thread (see isCodexThreadHeldElsewhere). */
+  heldElsewhere?: (session: CodexSessionMeta) => boolean;
+}
+
+function originatorMatches(session: CodexSessionMeta, originator: string | undefined): boolean {
+  return !originator || !session.originator || session.originator === originator;
+}
+
+const activityAt = (session: CodexSessionMeta): number =>
+  session.lastActivityAt ?? session.timestamp;
+
+/**
+ * The thread this process switched to inside the CLI (`/resume`, `/new`).
+ *
+ * Nothing on the process changes when it does: the argv still names the
+ * thread it started with and the registry still holds the old binding, so
+ * without this the row stays on a thread the process stopped writing. When
+ * this is the only process of its kind in the cwd, a thread there written
+ * after the process started and after the current thread's last write has no
+ * other writer to belong to.
+ */
+function sessionSwitchedTo(
+  available: CodexSessionMeta[],
+  current: CodexSessionMeta | undefined,
+  pick: CodexSessionPick,
+): CodexSessionMeta | undefined {
+  if (!pick.soleInCwd || pick.processStartedAt === undefined) return undefined;
+  const startedAt = pick.processStartedAt;
+  const currentAt = current ? activityAt(current) : Number.NEGATIVE_INFINITY;
+  let newest: CodexSessionMeta | undefined;
+  for (const session of available) {
+    if (session.cwd !== pick.cwd || session.id === current?.id) continue;
+    if (pick.heldElsewhere?.(session)) continue;
+    const at = activityAt(session);
+    if (at <= startedAt || at <= currentAt) continue;
+    if (!newest || at > activityAt(newest)) newest = session;
+  }
+  return newest;
 }
 
 /**
@@ -457,31 +557,38 @@ export interface CodexSessionPick {
  */
 export function selectCodexSessionForProcess(pick: CodexSessionPick): CodexSessionMeta | undefined {
   const { declaredSessionId, sessions, claimedSessionIds } = pick;
+  const available = sessions.filter(
+    (session) =>
+      !claimedSessionIds.has(session.id) &&
+      !pick.argvReservedSessionIds.has(session.id) &&
+      originatorMatches(session, pick.originator),
+  );
+
   if (declaredSessionId) {
     if (claimedSessionIds.has(declaredSessionId)) return undefined;
-    return sessions.find((session) => session.id === declaredSessionId);
+    const declared = sessions.find((session) => session.id === declaredSessionId);
+    if (!declared) return undefined;
+    return sessionSwitchedTo(available, declared, pick) ?? declared;
   }
 
-  const available = sessions.filter(
-    (session) => !claimedSessionIds.has(session.id) && !pick.argvReservedSessionIds.has(session.id),
-  );
   const bound = pick.resolveBinding?.(available);
+  let current: CodexSessionMeta | undefined;
   if (bound) {
     const bornWith = sessionBornWithProcess(available, pick.cwd, pick.processStartedAt);
     // A persisted binding can be an old heuristic guess. If this process never
     // wrote the bound file but did create a rollout at startup, the rollout wins
     // and the caller's upsert repairs the registry record.
-    if (
+    current =
       bornWith &&
       bornWith.id !== bound.id &&
       pick.processStartedAt !== undefined &&
-      (bound.lastActivityAt ?? bound.timestamp) < pick.processStartedAt - CODEX_START_SLACK_SEC
-    ) {
-      return bornWith;
-    }
-    return bound;
+      activityAt(bound) < pick.processStartedAt - CODEX_START_SLACK_SEC
+        ? bornWith
+        : bound;
+  } else {
+    current = matchCodexSession(pick.cwd, pick.processStartedAt, available);
   }
-  return matchCodexSession(pick.cwd, pick.processStartedAt, available);
+  return sessionSwitchedTo(available, current, pick) ?? current;
 }
 
 const CODEX_START_SLACK_SEC = 5;

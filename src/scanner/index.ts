@@ -43,12 +43,14 @@ import {
 } from "./claude.js";
 import {
   buildCodexBindingKey,
+  isCodexThreadHeldElsewhere,
   markMissingCodexBindingsDead,
   selectCodexBindingSession,
   upsertCodexBindingRecord,
 } from "./codex-binding-registry.js";
 import type { CodexSessionMeta } from "./codex.js";
 import {
+  codexProcessOriginator,
   detectCodexPhase,
   indexCodexSessions,
   parseCodexSessionIdFromCmd,
@@ -328,6 +330,20 @@ export async function scanAgents(
     if (declaredId) codexArgvSessionIdByPid.set(proc.pid, declaredId);
   }
   const codexArgvReservedSessionIds = new Set(codexArgvSessionIdByPid.values());
+  // A CLI can switch threads inside itself (/resume, /new) without its argv
+  // changing. Following the switch is only safe when no other process of the
+  // same kind runs in the cwd, so count them up front.
+  const codexOriginatorByPid = new Map<number, string | undefined>();
+  const codexProcessesByCwdOriginator = new Map<string, number>();
+  for (const { proc, agentName } of agentProcesses) {
+    if (agentName !== "Codex") continue;
+    const originator = codexProcessOriginator(proc.cmd);
+    codexOriginatorByPid.set(proc.pid, originator);
+    const processCwd = codexCwdByPid.get(proc.pid);
+    if (!originator || !processCwd) continue;
+    const key = `${originator}\0${processCwd}`;
+    codexProcessesByCwdOriginator.set(key, (codexProcessesByCwdOriginator.get(key) ?? 0) + 1);
+  }
   const cycleClaimedCodexSessionIds = new Set<string>();
   let codexMatchChain: Promise<unknown> = Promise.resolve();
   const withCodexMatchLock = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -583,8 +599,18 @@ export async function scanAgents(
       // the wrong session is worse than not binding — a misbound process shows
       // another session's tokens and jumps to its pane — so every step refuses
       // rather than falling through to a guess once a claim exists.
+      const originator = codexOriginatorByPid.get(proc.pid);
+      const bindingKey = buildCodexBindingKey(proc.pid, processStartedAt);
       const matched = await withCodexMatchLock(async () => {
         const picked = selectCodexSessionForProcess({
+          originator,
+          // Only the interactive CLI switches threads in place.
+          soleInCwd:
+            originator === "codex-tui" &&
+            codexProcessesByCwdOriginator.get(`${originator}\0${cwd}`) === 1,
+          heldElsewhere: codexBindingRegistry
+            ? (session) => isCodexThreadHeldElsewhere(codexBindingRegistry, bindingKey, session)
+            : undefined,
           declaredSessionId: codexArgvSessionIdByPid.get(proc.pid),
           sessions: codexSessions,
           claimedSessionIds: cycleClaimedCodexSessionIds,
