@@ -33,6 +33,7 @@ Resolve #
 - [ ] New features have tests
 - [ ] README updated (if user-facing changes)
 - [ ] No hardcoded paths or environment-specific values
+- [ ] Policy decided → `docs/adr/`; rules or workflow changed → `AGENTS.md`·`docs/guide/` (delete if not applicable)
 
 ## Testing
 
