@@ -31,3 +31,7 @@ npm-debug.log*
 
 # Test coverage
 coverage/
+
+# Personal AI agent rules (see AGENTS.md)
+AGENTS.local.md
+CLAUDE.local.md

@@ -8,7 +8,7 @@
 2. 아래 내용을 `~/.wezterm.lua`에 복사하거나, 이 예제 파일을 `dofile()`로 불러온다.
 
 ```lua
-local marmonitor = dofile(os.getenv("HOME") .. "/Documents/mjjo/marmonitor/examples/wezterm/marmonitor-status.lua")
+local marmonitor = dofile((os.getenv("MARMONITOR_DIR") or (os.getenv("HOME") .. "/marmonitor")) .. "/examples/wezterm/marmonitor-status.lua")
 return marmonitor
 ```
 
@@ -28,4 +28,4 @@ return marmonitor
 
 - 이 예제는 PoC입니다.
 - 현재는 adapter TTL + statusline 파일 캐시로 subprocess/scan 비용을 줄였지만, 장기적으로는 공통 snapshot 계층이 들어가면 더 좋아집니다.
-- 프로젝트 경로가 `~/Documents/mjjo/marmonitor`라고 가정합니다.
+- 소스 checkout 경로는 `MARMONITOR_DIR` 환경변수, 없으면 `~/marmonitor`로 봅니다.

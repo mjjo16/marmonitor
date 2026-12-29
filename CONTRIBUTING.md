@@ -89,14 +89,14 @@ src/
 
 ## Branch Naming
 
-Use `feature/{issue-number}` format:
+Branch from `dev`. Use `feature/{issue-number}-{short-slug}` format:
 
 ```
-feature/72      ← issue #72
-feature/63      ← issue #63
+feature/72-gemini-phase      ← issue #72
+feature/63-copy-latest-turn  ← issue #63
 ```
 
-Do not use descriptive branch names like `feature/add-gemini-tracking`.
+Always start with the issue number; do not use names like `feature/add-gemini-tracking`.
 
 ## Commit Messages
 
@@ -142,11 +142,11 @@ chore: remove Python legacy files
 ## Submitting Changes
 
 1. Fork the repository
-2. Create a feature branch: `git checkout -b feature/{issue-number}`
+2. Create a feature branch from `dev`: `git checkout -b feature/{issue-number}-{short-slug} origin/dev`
 3. Make your changes
 4. Run the full check: `npm run lint && npm run build && npm test`
 5. Commit following the conventions above
-6. Open a Pull Request against `main`
+6. Open a Pull Request against `dev` (`main` is the release branch; every push to it publishes to npm)
 
 ### PR Guidelines
 
@@ -154,7 +154,7 @@ chore: remove Python legacy files
 - Fill out the PR template completely
 - Include test coverage for new functionality
 - Update README if the change is user-facing
-- PR title format: `Feature/{issue-number} short description`
+- PR title format: `[TYPE] #{issue-number} short description` (see the PR template)
 
 ## Adding a New AI Agent
 

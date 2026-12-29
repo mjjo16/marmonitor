@@ -1,5 +1,7 @@
 # tmux integration snippets
 
+These snippets run marmonitor from a source checkout. Replace `~/marmonitor` with your checkout path (`toggle-dock.sh` reads `MARMONITOR_DIR`). With a global install, use the marmonitor-tmux plugin from the main README instead.
+
 ## Two-line status bar
 
 Current recommended tmux setup uses:
@@ -11,7 +13,7 @@ Example:
 
 ```tmux
 set -g status 2
-set -g status-format[1] "#[bg=#1e1e2e]#[fg=#cdd6f4]  #(cd ~/Documents/mjjo/marmonitor && node bin/marmonitor.js --statusline --statusline-format tmux-badges --width \"#{window_width}\") "
+set -g status-format[1] "#[bg=#1e1e2e]#[fg=#cdd6f4]  #(cd ~/marmonitor && node bin/marmonitor.js --statusline --statusline-format tmux-badges --width \"#{window_width}\") "
 ```
 
 - `--width "#{window_width}"` lets `marmonitor` compact long paths and reduce attention items only when the tmux client becomes narrow
@@ -21,7 +23,7 @@ set -g status-format[1] "#[bg=#1e1e2e]#[fg=#cdd6f4]  #(cd ~/Documents/mjjo/marmo
 Bind a key to toggle the compact dock pane:
 
 ```tmux
-bind-key M run-shell "bash ~/Documents/mjjo/marmonitor/examples/tmux/toggle-dock.sh"
+bind-key M run-shell "bash ~/marmonitor/examples/tmux/toggle-dock.sh"
 ```
 
 This toggles a 36-column right pane running:
@@ -35,7 +37,7 @@ node bin/marmonitor.js dock --lines 12
 Popup-friendly attention list:
 
 ```tmux
-bind-key A display-popup -E -w 70 -h 18 "cd ~/Documents/mjjo/marmonitor && node bin/marmonitor.js attention --limit 12"
+bind-key A display-popup -E -w 70 -h 18 "cd ~/marmonitor && node bin/marmonitor.js attention --limit 12"
 ```
 
 ## Interactive attention jump popup
@@ -43,7 +45,7 @@ bind-key A display-popup -E -w 70 -h 18 "cd ~/Documents/mjjo/marmonitor && node 
 Choose one attention item and jump directly from the popup:
 
 ```tmux
-bind-key A display-popup -E -w 120 -h 42 "cd ~/Documents/mjjo/marmonitor && node bin/marmonitor.js attention --interactive --limit 12"
+bind-key A display-popup -E -w 120 -h 42 "cd ~/marmonitor && node bin/marmonitor.js attention --interactive --limit 12"
 ```
 
 - shows only jumpable items
@@ -59,7 +61,7 @@ bind-key A display-popup -E -w 120 -h 42 "cd ~/Documents/mjjo/marmonitor && node
 Choose one attention item and jump to its existing pane:
 
 ```tmux
-bind-key J display-popup -E -w 120 -h 42 "cd ~/Documents/mjjo/marmonitor && node bin/marmonitor.js jump --attention"
+bind-key J display-popup -E -w 120 -h 42 "cd ~/marmonitor && node bin/marmonitor.js jump --attention"
 ```
 
 - when more than 10 items exist, use `←` / `→` to move pages
@@ -88,11 +90,11 @@ node bin/marmonitor.js jump --attention-index 1
 Recommended tmux bindings without prefix:
 
 ```tmux
-bind-key -n M-1 run-shell -b "cd ~/Documents/mjjo/marmonitor && node bin/marmonitor.js jump --attention-index 1 >/dev/null 2>&1"
-bind-key -n M-2 run-shell -b "cd ~/Documents/mjjo/marmonitor && node bin/marmonitor.js jump --attention-index 2 >/dev/null 2>&1"
-bind-key -n M-3 run-shell -b "cd ~/Documents/mjjo/marmonitor && node bin/marmonitor.js jump --attention-index 3 >/dev/null 2>&1"
-bind-key -n M-4 run-shell -b "cd ~/Documents/mjjo/marmonitor && node bin/marmonitor.js jump --attention-index 4 >/dev/null 2>&1"
-bind-key -n M-5 run-shell -b "cd ~/Documents/mjjo/marmonitor && node bin/marmonitor.js jump --attention-index 5 >/dev/null 2>&1"
+bind-key -n M-1 run-shell -b "cd ~/marmonitor && node bin/marmonitor.js jump --attention-index 1 >/dev/null 2>&1"
+bind-key -n M-2 run-shell -b "cd ~/marmonitor && node bin/marmonitor.js jump --attention-index 2 >/dev/null 2>&1"
+bind-key -n M-3 run-shell -b "cd ~/marmonitor && node bin/marmonitor.js jump --attention-index 3 >/dev/null 2>&1"
+bind-key -n M-4 run-shell -b "cd ~/marmonitor && node bin/marmonitor.js jump --attention-index 4 >/dev/null 2>&1"
+bind-key -n M-5 run-shell -b "cd ~/marmonitor && node bin/marmonitor.js jump --attention-index 5 >/dev/null 2>&1"
 ```
 
 - jump order follows `permission -> thinking -> tool -> stalled`
@@ -112,7 +114,7 @@ node bin/marmonitor.js jump-back
 Recommended tmux binding without prefix:
 
 ```tmux
-bind-key -n M-6 run-shell -b "cd ~/Documents/mjjo/marmonitor && node bin/marmonitor.js jump-back >/dev/null 2>&1"
+bind-key -n M-6 run-shell -b "cd ~/marmonitor && node bin/marmonitor.js jump-back >/dev/null 2>&1"
 ```
 
 - current behavior keeps the **first pane before the jump chain**

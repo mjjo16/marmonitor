@@ -2,7 +2,7 @@
 set -euo pipefail
 
 DOCK_TITLE="marmonitor-dock"
-WORKDIR="${HOME}/Documents/mjjo/marmonitor"
+WORKDIR="${MARMONITOR_DIR:-${HOME}/marmonitor}"
 DOCK_CMD="cd ${WORKDIR} && node bin/marmonitor.js dock --lines 12"
 
 existing_pane="$(
