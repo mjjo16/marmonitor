@@ -143,12 +143,14 @@ iTerm2 inline-image banner with ANSI block-art fallback. Emitted by `marmonitor 
 
 ## Key Design Decisions
 
+The decisions and their reasons are recorded in [docs/adr](docs/adr/README.md).
+
 - **Daemon-first.** As of 0.2.0, every read path consumes `daemon-snapshot.json` (≈1 ms). Without `marmonitor start`, most commands print `Daemon not running. Run: marmonitor start`. One-shot scans live only inside `debug-phase`, `clean`, and the daemon itself.
 - **Two-tier scanning.** Light scans keep statusline fresh on a 2-second budget; heavy scans pay the JSONL/SQLite cost. Cold sessions skip heavy work but watch JSONL mtimes so changes promote them back to hot.
 - **Persistent bindings.** Codex needs a stable PID-to-thread mapping that survives `/clear`, file-creation lag, and same-cwd parallelism. The binding registry on disk records confidence and prunes dead PIDs after 7 days.
 - **Fail-safe.** Every external call (`ps`, `lsof`, `tmux`, file IO) is wrapped in try/catch; cache writes silently swallow errors. The guard returns `allow` on any malformed input.
 - **No network.** Zero outbound connections; everything is parsed from local files and OS APIs.
-- **Agent-agnostic.** Adding a new agent means adding a `processNames` entry in config plus a `<agent>.ts` enrichment module. The current branching in `scanAgents()` is being tracked for adapter-style refactoring (see `.worklog/issues/post-review-roadmap.md`).
+- **Agent-agnostic.** Adding a new agent means adding a `processNames` entry in config plus a `<agent>.ts` enrichment module. The current branching in `scanAgents()` is being tracked for adapter-style refactoring.
 
 ## Extending
 
@@ -158,6 +160,6 @@ To add a new agent:
 2. Implement `src/scanner/<agent>.ts` — at minimum a session resolver and a phase detector. Keep all IO behind try/catch.
 3. Wire it into `src/scanner/index.ts` `scanAgents()` enrichment branch.
 4. Extend `src/output/` labels/colors and add tests under `tests/<agent>.test.mjs`.
-5. Document the data layout in `~/.ai/projects/mjjo/works/work_mjjo_marmonitor/agent-data-spec.md`.
+5. Document how the agent's processes map to its session files in [docs/guide/session-binding.md](docs/guide/session-binding.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contributor guide.

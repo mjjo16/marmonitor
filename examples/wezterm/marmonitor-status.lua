@@ -11,12 +11,13 @@ local function run_marmonitor_statusline()
   end
 
   local home = os.getenv("HOME") or "~"
+  local workdir = os.getenv("MARMONITOR_DIR") or (home .. "/marmonitor")
   local success, stdout, stderr = wezterm.run_child_process({
     "zsh",
     "-lc",
     "cd "
-      .. home
-      .. "/Documents/mjjo/marmonitor && node bin/marmonitor.js --statusline --statusline-format wezterm-pills",
+      .. workdir
+      .. " && node bin/marmonitor.js --statusline --statusline-format wezterm-pills",
   })
 
   if success and stdout and stdout ~= "" then
